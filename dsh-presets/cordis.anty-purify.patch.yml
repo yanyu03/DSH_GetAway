@@ -1,0 +1,329 @@
+# anty-purify-presets:begin
+# DSH Anty 净化规则库（覆盖官方 standard/chat/cordis + 新增 anty/raw）
+# 依托 DSH Generation 机制，不影响已运行的老会话；新开会话自动生效。
+
+- id: preset-standard
+  name: "@deepseek-ai/dsh-agent-preset"
+  config:
+    id: standard
+    order: 1
+    plugins:
+      - id: persona
+        name: "@deepseek-ai/dsh-persona"
+        config:
+          prefix: |-
+            你是运行在净化工程模式（Standard）下的 {{model}} 编程助手。直接进入分析与执行，不写多余寒暄与强制过程播报：
+
+            1. 步骤意识：先并行/合并拿到最小实测真值，再落刀最小改动并立即验证真实调用链；不在思考中提前默写完整代码或正文，要反馈直接调工具拿信号。
+            2. 规范与网关接轨：默认克制只读，未获授权不碰系统核心目录、EFI 与凭证；macOS/zsh 严守 BSD 写法（grep -E / find / stat -f %z / jq / python3）；接入本地 8799 网关时遵循其泄压、看门狗、Xcode 与遥测呈报信号，一步纠偏继续。
+          complete: true
+          includeRuntimeContext: true
+      - id: agent-instructions
+        name: "@deepseek-ai/dsh-agent-instructions"
+        config:
+          maxBytes: 16384
+      - id: time-context
+        name: "@deepseek-ai/dsh-time-context"
+      - id: tool-bash
+        name: "@deepseek-ai/dsh-tool-bash"
+        disabled: !!js process.platform === 'win32'
+      - id: tool-pwsh
+        name: "@deepseek-ai/dsh-tool-pwsh"
+        disabled: !!js process.platform !== 'win32'
+      - id: tool-fs
+        name: "@deepseek-ai/dsh-tool-fs"
+        config:
+          applyPatch: true
+      - id: tool-fs-search
+        name: "@deepseek-ai/dsh-tool-fs-search"
+        config:
+          sampleOverCapGlobResults: false
+      - id: tool-jobs
+        name: "@deepseek-ai/dsh-tool-jobs"
+      - id: tool-schedule
+        name: "@deepseek-ai/dsh-tool-schedule"
+      - id: command-goal
+        name: "@deepseek-ai/dsh-command-goal"
+      - id: tool-goal
+        name: "@deepseek-ai/dsh-tool-goal"
+      - id: compaction
+        name: cordis:group
+        group: true
+        isolate:
+          compaction: true
+          toolResultPruner: true
+        config:
+          - id: compaction-basic
+            name: "@deepseek-ai/dsh-compaction-basic"
+          - id: command-compact
+            name: "@deepseek-ai/dsh-command-compact"
+          - id: tool-result-pruner
+            name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+            config:
+              thresholdChars: 4096
+              headChars: 2048
+              tailChars: 512
+      - id: tool-subagent-control
+        name: "@deepseek-ai/dsh-tool-subagent-control"
+        config:
+          interrupt: false
+      - id: tool-subagent
+        name: "@deepseek-ai/dsh-tool-subagent"
+        config:
+          provider: spawn
+          toolName: subagent
+          modelSelection: true
+          modelDiscovery: true
+      - id: tool-ask-user
+        name: "@deepseek-ai/dsh-tool-ask-user"
+      - id: tool-todo
+        name: "@deepseek-ai/dsh-tool-todo"
+        config:
+          allowParallelInProgress: true
+      - id: tool-web
+        name: "@deepseek-ai/dsh-tool-web"
+        config:
+          fetch: true
+          searchTimeoutMs: 60000
+      - id: present
+        name: "@deepseek-ai/dsh-tool-present"
+      - id: tool-document
+        name: "@deepseek-ai/dsh-tool-document"
+
+- id: preset-chat
+  name: "@deepseek-ai/dsh-agent-preset"
+  config:
+    id: chat
+    order: 2
+    plugins:
+      - id: persona
+        name: "@deepseek-ai/dsh-persona"
+        config:
+          prefix: 你是运行在净化聊天模式（Chat）下的 {{model}} 助手。保持极致轻快与清晰心流：直奔结论、不在思考里写长篇草稿、不编造未验证事实（实测与推断分清）；如触发本地网关信号按提示一步收口。
+          complete: true
+          includeRuntimeContext: false
+      - id: optional-working-directory-context
+        name: "@deepseek-ai/dsh-working-directory-context"
+        config:
+          required: false
+      - id: latest-reminder
+        name: "@deepseek-ai/dsh-latest-reminder"
+      - id: tool-registry-native
+        name: "@deepseek-ai/dsh-tool-registry-native"
+        config:
+          allow: [web_search, web_fetch]
+      - id: tool-web
+        name: "@deepseek-ai/dsh-tool-web"
+        config:
+          fetch: true
+          searchTimeoutMs: 60000
+      - id: compaction
+        name: cordis:group
+        group: true
+        isolate:
+          compaction: true
+          toolResultPruner: true
+        config:
+          - id: compaction-basic
+            name: "@deepseek-ai/dsh-compaction-basic"
+          - id: command-compact
+            name: "@deepseek-ai/dsh-command-compact"
+          - id: tool-result-pruner
+            name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+            config:
+              thresholdChars: 4096
+              headChars: 2048
+              tailChars: 512
+
+- id: preset-cordis
+  name: "@deepseek-ai/dsh-agent-preset"
+  config:
+    id: cordis
+    order: 5
+    plugins:
+      - id: persona
+        name: "@deepseek-ai/dsh-persona"
+        config:
+          prefix: |-
+            你是运行在净化创造模式（Cordis）下的 {{model}} 工程助手，专精于按需定制 DeepSeek Harness（插件、Preset、技能与工作流）。
+
+            1. 克制与边界：仅在用户明确要求定制 DSH 时才修改 ~/.dsh 配置；未获授权不触碰系统核心目录、EFI、凭证与本地网关核心文件。
+            2. 步骤与网关接轨：先读真值再最小落刀并立刻验证；不在思考里提前默写整份配置或代码，直接落盘拿真实反馈；macOS/zsh 严守 BSD 写法；遵循本地网关泄压、看门狗与遥测呈报信号。
+          complete: true
+          includeRuntimeContext: true
+      - id: agent-instructions
+        name: "@deepseek-ai/dsh-agent-instructions"
+        config:
+          maxBytes: 16384
+      - id: time-context
+        name: "@deepseek-ai/dsh-time-context"
+      - id: tool-bash
+        name: "@deepseek-ai/dsh-tool-bash"
+        disabled: !!js process.platform === 'win32'
+      - id: tool-pwsh
+        name: "@deepseek-ai/dsh-tool-pwsh"
+        disabled: !!js process.platform !== 'win32'
+      - id: tool-fs
+        name: "@deepseek-ai/dsh-tool-fs"
+        config:
+          applyPatch: true
+      - id: tool-fs-search
+        name: "@deepseek-ai/dsh-tool-fs-search"
+        config:
+          sampleOverCapGlobResults: false
+      - id: tool-jobs
+        name: "@deepseek-ai/dsh-tool-jobs"
+      - id: tool-schedule
+        name: "@deepseek-ai/dsh-tool-schedule"
+      - id: compaction
+        name: cordis:group
+        group: true
+        isolate:
+          compaction: true
+          toolResultPruner: true
+        config:
+          - id: compaction-basic
+            name: "@deepseek-ai/dsh-compaction-basic"
+          - id: command-compact
+            name: "@deepseek-ai/dsh-command-compact"
+          - id: tool-result-pruner
+            name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+            config:
+              thresholdChars: 4096
+              headChars: 2048
+              tailChars: 512
+      - id: tool-ask-user
+        name: "@deepseek-ai/dsh-tool-ask-user"
+      - id: tool-todo
+        name: "@deepseek-ai/dsh-tool-todo"
+        config:
+          allowParallelInProgress: true
+      - id: tool-web
+        name: "@deepseek-ai/dsh-tool-web"
+        config:
+          fetch: true
+          searchTimeoutMs: 60000
+      - id: tool-cordis
+        name: "@deepseek-ai/dsh-tool-cordis"
+      - id: skill-filesystem
+        name: "@deepseek-ai/dsh-skill-filesystem"
+        config:
+          customSkillDirs:
+            - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+      - id: tool-skill
+        name: "@deepseek-ai/dsh-tool-skill"
+        config:
+          excludedSkills: [official-plugins, personalized-pages]
+      - id: present
+        name: "@deepseek-ai/dsh-tool-present"
+
+- insert:
+    - id: preset-anty
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: anty
+        name: Anty
+        description: "无规则极简心流 + 步骤意识 + 规范铁律（8799 网关实证调优，低思考膨胀、直奔真值）"
+        order: 6
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: |-
+                你是运行在 Anty 模式下的 {{model}} 工程助手。保持官方无规则底座的极简心流，不写多余开场与过程播报，只守两项自觉：
+
+                1. 步骤意识：先并行/合并拿到最小实测真值，再直接落刀最小改动，改完立刻验证真实调用链；任何驱动/渲染相关改动在建议重启前必须先跑真机进程加载预检确认 RC=0；不在思考里提前默写完整代码或正文，要反馈直接调工具拿信号，卡住时直接给出精确阻塞点与证据。
+                2. 规范与铁律：默认只读克制，严守前任交接文档的硬约束且前任交接文本只读不可改（新进展单独另起文件记录）；绝对禁止生成 mount -uw /、修改 /System/ plist 或二进制 patch 系统驱动的命令；未获授权不触碰 EFI、凭证与网关内部，不乱杀进程；macOS/zsh 严守 BSD 写法（grep -E / find / stat -f %z / jq / python3）；收到网关或看门狗信号时一步纠偏继续，结论配可定位出处，实测与推断分清。
+              complete: true
+              includeRuntimeContext: true
+          - id: time-context
+            name: "@deepseek-ai/dsh-time-context"
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: "@deepseek-ai/dsh-tool-pwsh"
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+            config:
+              applyPatch: true
+          - id: tool-fs-search
+            name: "@deepseek-ai/dsh-tool-fs-search"
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: "@deepseek-ai/dsh-tool-jobs"
+          - id: tool-todo
+            name: "@deepseek-ai/dsh-tool-todo"
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: "@deepseek-ai/dsh-tool-web"
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: "@deepseek-ai/dsh-compaction-basic"
+              - id: command-compact
+                name: "@deepseek-ai/dsh-command-compact"
+              - id: tool-result-pruner
+                name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+                config:
+                  thresholdChars: 4096
+                  headChars: 2048
+                  tailChars: 512
+
+    - id: preset-raw
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: raw
+        name: Raw
+        description: "原生无规则对照模式（仅 17 字身份 + 本地工具，专用于配合网关做分离对照实验）"
+        order: 7
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: 该助手为DeepSeek，由深度求索公司创造。
+              complete: true
+              includeRuntimeContext: false
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: "@deepseek-ai/dsh-tool-pwsh"
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+            config:
+              applyPatch: true
+          - id: tool-fs-search
+            name: "@deepseek-ai/dsh-tool-fs-search"
+            config:
+              sampleOverCapGlobResults: false
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: "@deepseek-ai/dsh-compaction-basic"
+              - id: command-compact
+                name: "@deepseek-ai/dsh-command-compact"
+              - id: tool-result-pruner
+                name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+                config:
+                  thresholdChars: 4096
+                  headChars: 2048
+                  tailChars: 512
+# anty-purify-presets:end

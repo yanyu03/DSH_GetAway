@@ -50,6 +50,7 @@ DSH_GetAway/
 │   ├── dsh_telemetry.py               # 自研看门狗准入与结构化研究摘要序列化
 │   └── session_recorder.py            # 本地 Session 录制、病理打标与只读解剖器
 ├── presets/                           # 5 款热加载提示词（anty / standard / chat / cordis / raw）
+├── dsh-presets/                       # DSH 桌面端 Anty 净化规则库（含一键安全安装/回滚脚本）
 ├── docs/
 │   ├── GETTING_STARTED_AND_NOTICE.md  # 入门须知、网关规范与新手须知（必读）
 │   ├── WD_MANUAL.md                   # 看门狗错误码公开说明书
