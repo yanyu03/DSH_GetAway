@@ -1,0 +1,27 @@
+# Secrets & credentials (NEVER commit)
+.env
+.env.*
+!.env.example
+.credentials.yaml
+*.key
+*.pem
+.wd-vault.enc
+
+# Runtime state, logs & session traces
+Usage/
+sessions/
+telemetry/
+tool-spill/
+checkpoints/
+*.log
+*.out
+*.jsonl
+*.zstd
+*.trace/
+
+# Backups & Python caches
+*.bak*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
