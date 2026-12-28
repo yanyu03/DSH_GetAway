@@ -982,6 +982,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/gw-agent/compass":
             self._json(200, _gw_tools.host_compass(force=True))
             return
+        if p == "/gw-agent/feel":
+            from gateway import runtime_feel as _rf
+            self._json(200, _rf.feel_snapshot(force=("force=1" in self.path)))
+            return
         if p == "/gw-agent/xcode":
             res = _gw_tools.xcode_dispatch({"action": "info"})
             self._json(200 if res.get("ok") else 503, res.get("data") or res)
