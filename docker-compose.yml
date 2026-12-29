@@ -1,0 +1,15 @@
+services:
+  aegis-gateway:
+    build: .
+    container_name: aegis-easy-gateway
+    ports:
+      - "${AEGIS_PORT:-8799}:8799"
+    env_file:
+      - .env
+    environment:
+      - AEGIS_HOST=0.0.0.0
+      - AEGIS_PORT=8799
+      - AEGIS_INIT_CONCURRENCY=${AEGIS_INIT_CONCURRENCY:-2}
+      - AEGIS_MAX_CONCURRENCY=${AEGIS_MAX_CONCURRENCY:-8}
+      - AEGIS_TICKET_TTL=${AEGIS_TICKET_TTL:-30}
+    restart: unless-stopped

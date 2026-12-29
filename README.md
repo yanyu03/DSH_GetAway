@@ -1,6 +1,29 @@
 # DSH_GetAway (Aegis DSH Gateway)
 
-> **⚠️ 定位与门槛声明（非新手向 / Not for Beginners）**
+## EasyToPlay 一键安装版（`v1.0.0-beta` · Win / Linux / macOS / Docker）
+
+想 30 秒体验**跨平台、零本机绑定、无多余工具**的本地治理底座（内置跨平台 `RuntimeFeel` + `LocalCommandSender` 3 头 8 槽序列化拼装 + `PostLifeSpan` 2→8 慢启动限流与 `401/422/429/403/400` 严格分层，兼容 DeepSeek / 阿里云百炼 / 腾讯云混元）：
+
+```bash
+# macOS / Linux（国内建议加 --cn 走清华源）
+sh easy-to-play/install.sh --cn
+
+# Windows PowerShell 5.1 / 7（国内建议加 -CnMirror）
+powershell -ExecutionPolicy Bypass -File easy-to-play\install.ps1 -CnMirror
+
+# Docker 一键拉起（适配腾讯云 Lighthouse / 阿里云计算巢）
+docker compose up -d --build
+```
+
+启动后可另开终端运行 3 秒全链路演示脚本，直观验证 `RuntimeFeel` → 3 头 8 槽拼装 → 冷启动 2 并发 `429` → 回收扩容 `2→4` → 重放 `422` / 缺票 `401` / 裸命令 `403`：
+
+```bash
+.venv-easy/bin/python easy-to-play/demo_cmd_frame.py   # Windows: .venv-easy\Scripts\python.exe easy-to-play\demo_cmd_frame.py
+```
+
+---
+
+> **⚠️ 完整网关版门槛声明（非新手向 / Not for Beginners）**
 >
 > **本项目不是开箱即用的“一键图形化工具”，不面向零基础新手。**  
 > 在使用前，请确认你具备以下前置能力：
