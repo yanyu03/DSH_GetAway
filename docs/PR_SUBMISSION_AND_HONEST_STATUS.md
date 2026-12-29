@@ -74,3 +74,5 @@ sh easy-to-play/install.sh --cn
 ```
 
 感谢审阅与宝贵时间，任何架构批评、代码修改建议或 PR 退回意见我们都会认真吸收并逐项改进。
+
+- **联系邮箱**：`yanyujiangnan03@gmail.com`

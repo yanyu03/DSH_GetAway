@@ -106,6 +106,11 @@ curl -s http://127.0.0.1:8799/api/v1/openapi.json | jq '.paths | keys'
 
 - 完整接口契约：[API.md](API.md)
 - 必读入门与规范：[docs/GETTING_STARTED_AND_NOTICE.md](docs/GETTING_STARTED_AND_NOTICE.md)
+- 项目现状与 PR 审阅说明：[docs/PR_SUBMISSION_AND_HONEST_STATUS.md](docs/PR_SUBMISSION_AND_HONEST_STATUS.md)
+
+## 联系方式
+
+- 邮箱：`yanyujiangnan03@gmail.com`
 
 ## License
 
