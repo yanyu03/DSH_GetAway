@@ -986,6 +986,10 @@ class Handler(BaseHTTPRequestHandler):
             from gateway import runtime_feel as _rf
             self._json(200, _rf.feel_snapshot(force=("force=1" in self.path)))
             return
+        if p == "/gw-test/status":
+            from gateway import local_cmd_sender as _lcs
+            self._json(200, _lcs.status_snapshot())
+            return
         if p == "/gw-agent/xcode":
             res = _gw_tools.xcode_dispatch({"action": "info"})
             self._json(200 if res.get("ok") else 503, res.get("data") or res)
@@ -1279,6 +1283,22 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/gw-agent/policy":
             req = self._read_json_body() or {}
             self._json(200, _gw_tools.select_task_policy(str(req.get("prompt") or ""), req))
+            return
+        if p == "/gw-test/prepare":
+            from gateway import local_cmd_sender as _lcs
+            req = self._read_json_body()
+            if req is None:
+                return
+            code, res = _lcs.prepare_request(req, dict(self.headers))
+            self._json(code, res)
+            return
+        if p == "/gw-test/cmd/send":
+            from gateway import local_cmd_sender as _lcs
+            req = self._read_json_body()
+            if req is None:
+                return
+            code, res = _lcs.local_command_sender(req, dict(self.headers))
+            self._json(code, res)
             return
         if p == "/telemetry/register":
             req = self._read_json_body()
