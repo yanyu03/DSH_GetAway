@@ -43,6 +43,14 @@ _STATS = {
 }
 
 _TICKET_TTL_S = 30.0
+
+
+def _get_lifespan():
+    try:
+        from gateway.post_lifespan import get_post_lifespan
+    except ImportError:
+        from post_lifespan import get_post_lifespan
+    return get_post_lifespan()
 _MAX_SLOTS = 8
 _MAX_SLOT_LEN = 28
 _SAFE_ROOTS = (
@@ -344,6 +352,7 @@ def prepare_request(req: dict, headers: dict) -> tuple[int, dict]:
     if spec_meta["access"] == "write_required" and not allow_write:
         with _LOCK:
             _STATS["prepares_readonly_blocked"] += 1
+        _get_lifespan().penalize(session_id)
         return 403, {
             "ok": False,
             "code": "READ_ONLY_BLOCKED",
@@ -365,7 +374,10 @@ def prepare_request(req: dict, headers: dict) -> tuple[int, dict]:
     if not ok_argv:
         with _LOCK:
             _STATS["prepares_syntax_rejected"] += 1
-        return 400 if err_code.startswith(("SYNTAX_", "SLOT_", "HEADER_", "EMPTY_")) else 403, {
+        http_status = 400 if err_code.startswith(("SYNTAX_", "SLOT_", "HEADER_", "EMPTY_")) else 403
+        if http_status == 403:
+            _get_lifespan().penalize(session_id)
+        return http_status, {
             "ok": False,
             "code": err_code,
             "error": str(argv_or_err),
@@ -403,9 +415,14 @@ def prepare_request(req: dict, headers: dict) -> tuple[int, dict]:
                     "created_at": time.time(),
                 }
 
-    # 5. Lock serialized argv into Vault & issue one-shot ticket
+    # 5. PostLifeSpan lease & rate-limit gate (starts at 2 concurrent, scales to 8, reclaimed on lifecycle end)
     ticket_id = f"tk_{secrets.token_hex(8)}"
-    exp = time.time() + _TICKET_TTL_S
+    ok_lease, lease_status, lease_meta = _get_lifespan().acquire_lease(session_id, ticket_id, _TICKET_TTL_S)
+    if not ok_lease:
+        return lease_status, lease_meta
+
+    # 6. Lock serialized argv into Vault & issue one-shot ticket
+    exp = float(lease_meta["expires_at"])
     spec_hash = hashlib.sha256(json.dumps(argv_or_err, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
     sig = _sign(f"ticket|{ticket_id}|{spec_hash}|{int(exp)}")
     ticket_token = f"{ticket_id}.{sig}"
@@ -433,9 +450,10 @@ def prepare_request(req: dict, headers: dict) -> tuple[int, dict]:
         "continuity": continuity,
         "slots_used": len(argv_or_err),
         "manual": spec_meta["manual"],
-        "exec_route": "/gw-test/cmd/send",
+        "exec_route": "/gw-agent/cmd/send",
         "ticket": ticket_token,
         "expires_in_s": int(_TICKET_TTL_S),
+        "lifespan": lease_meta,
         "runtime_shell": (feel.get("shell") or {}).get("kind"),
     }
     if chain_auth_header:
@@ -456,6 +474,10 @@ def local_command_sender(req: dict, headers: dict) -> tuple[int, dict]:
         }
 
     token = _hget(headers, "X-GW-Ticket") or str(req.get("ticket") or "").strip()
+    if not token:
+        with _LOCK:
+            _STATS["sends_blocked_ticket"] += 1
+        return 401, {"ok": False, "code": "TICKET_MISSING", "sent": False, "error": "缺少有效生命周期票据（401）。"}
     if "." not in token:
         with _LOCK:
             _STATS["sends_blocked_ticket"] += 1
@@ -463,11 +485,13 @@ def local_command_sender(req: dict, headers: dict) -> tuple[int, dict]:
 
     ticket_id, _ = token.split(".", 1)
     now = time.time()
+    lifespan = _get_lifespan()
 
     with _LOCK:
         if ticket_id in _CONSUMED:
             _STATS["sends_blocked_replay"] += 1
-            return 403, {"ok": False, "code": "TICKET_CONSUMED", "sent": False, "error": "票据仅本次请求有效，禁止重放。"}
+            lifespan.record_consumed_block()
+            return 422, {"ok": False, "code": "TICKET_CONSUMED", "sent": False, "error": "票据生命周期已结束并回收，禁止重放（422）。"}
         entry = _VAULT.get(ticket_id)
         if not entry or not hmac.compare_digest(entry["ticket_token"], token):
             _STATS["sends_blocked_ticket"] += 1
@@ -476,7 +500,8 @@ def local_command_sender(req: dict, headers: dict) -> tuple[int, dict]:
             _VAULT.pop(ticket_id, None)
             _CONSUMED.add(ticket_id)
             _STATS["sends_blocked_ticket"] += 1
-            return 403, {"ok": False, "code": "TICKET_EXPIRED", "sent": False}
+            lifespan.record_expired_block(ticket_id)
+            return 401, {"ok": False, "code": "TICKET_EXPIRED", "sent": False, "error": "票据已超出 TTL 生命周期并被 PostLifeSpan 回收（401）。"}
 
         if entry["continuity"] == "chain":
             incoming_chain = _hget(headers, "X-GW-Chain-Auth")
@@ -484,6 +509,7 @@ def local_command_sender(req: dict, headers: dict) -> tuple[int, dict]:
             expected = f"{entry['chain_id']}.{ch['hmac']}" if ch else ""
             if not incoming_chain or not expected or not hmac.compare_digest(incoming_chain, expected):
                 _STATS["sends_blocked_chain_mismatch"] += 1
+                lifespan.penalize(entry["session_id"])
                 return 403, {
                     "ok": False,
                     "code": "CHAIN_AUTH_MISMATCH",
@@ -505,6 +531,7 @@ def local_command_sender(req: dict, headers: dict) -> tuple[int, dict]:
             stdin=subprocess.DEVNULL,
         )
         ms = round((time.perf_counter() - t0) * 1000, 1)
+        release_info = lifespan.release_lease(ticket_id, entry["session_id"], ok=(proc.returncode == 0))
         with _LOCK:
             _STATS["sends_ok"] += 1
         return 200, {
@@ -516,12 +543,14 @@ def local_command_sender(req: dict, headers: dict) -> tuple[int, dict]:
             "ticket_consumed": ticket_id,
             "continuity": entry["continuity"],
             "read_only": entry["read_only"],
+            "lifespan": release_info,
             "exit_code": proc.returncode,
             "ms": ms,
             "stdout": (proc.stdout or "")[:2048],
             "stderr": (proc.stderr or "")[:512],
         }
     except Exception as e:
+        lifespan.release_lease(ticket_id, entry["session_id"], ok=False)
         return 500, {"ok": False, "code": "EXEC_ERROR", "sent": False, "error": str(e)}
 
 
@@ -547,5 +576,6 @@ def status_snapshot() -> dict:
             "active_tickets": len(_VAULT),
             "consumed_tickets": len(_CONSUMED),
             "active_chains": len(_CHAINS),
+            "post_lifespan": _get_lifespan().snapshot(),
             "stats": dict(_STATS),
         }
