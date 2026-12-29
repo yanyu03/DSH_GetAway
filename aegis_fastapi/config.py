@@ -26,4 +26,4 @@ class GatewaySettings:
     max_slots: int = 8
     max_slot_length: int = 28
     allowed_roots: tuple[str, ...] = field(default_factory=_default_allowed_roots)
-    version: str = "1.0.0-portable"
+    version: str = "1.0.0-beta"
