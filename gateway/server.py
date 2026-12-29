@@ -986,7 +986,7 @@ class Handler(BaseHTTPRequestHandler):
             from gateway import runtime_feel as _rf
             self._json(200, _rf.feel_snapshot(force=("force=1" in self.path)))
             return
-        if p == "/gw-test/status":
+        if p in ("/gw-agent/cmd/status", "/gw-test/status"):
             from gateway import local_cmd_sender as _lcs
             self._json(200, _lcs.status_snapshot())
             return
@@ -1284,7 +1284,7 @@ class Handler(BaseHTTPRequestHandler):
             req = self._read_json_body() or {}
             self._json(200, _gw_tools.select_task_policy(str(req.get("prompt") or ""), req))
             return
-        if p == "/gw-test/prepare":
+        if p in ("/gw-agent/cmd/prepare", "/gw-test/prepare"):
             from gateway import local_cmd_sender as _lcs
             req = self._read_json_body()
             if req is None:
@@ -1292,7 +1292,7 @@ class Handler(BaseHTTPRequestHandler):
             code, res = _lcs.prepare_request(req, dict(self.headers))
             self._json(code, res)
             return
-        if p == "/gw-test/cmd/send":
+        if p in ("/gw-agent/cmd/send", "/gw-test/cmd/send"):
             from gateway import local_cmd_sender as _lcs
             req = self._read_json_body()
             if req is None:
