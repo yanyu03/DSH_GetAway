@@ -108,9 +108,19 @@ class GatewaySettings:
     port: int = field(default_factory=lambda: int(os.environ.get("AEGIS_PORT", "8778")))
     default_provider: str = field(default_factory=lambda: os.environ.get("AEGIS_DEFAULT_PROVIDER", "ds_official"))
     cf_relay_enabled: bool = field(
-        default_factory=lambda: os.environ.get("AEGIS_CF_RELAY_ENABLED", "false").lower() in ("1", "true", "yes")
+        default_factory=lambda: (
+            os.environ.get("AEGIS_CF_TRANS_ENABLED")
+            or os.environ.get("AEGIS_CF_RELAY_ENABLED")
+            or "false"
+        ).lower() in ("1", "true", "yes")
     )
-    cf_relay_base_url: str = field(default_factory=lambda: os.environ.get("AEGIS_CF_RELAY_URL", "").strip())
+    cf_relay_base_url: str = field(
+        default_factory=lambda: (
+            os.environ.get("AEGIS_CF_TRANS_URL")
+            or os.environ.get("AEGIS_CF_RELAY_URL")
+            or ""
+        ).strip()
+    )
     ticket_ttl_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_TICKET_TTL", "30.0")))
     initial_concurrency: int = field(default_factory=lambda: int(os.environ.get("AEGIS_INIT_CONCURRENCY", "2")))
     max_concurrency: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MAX_CONCURRENCY", "8")))
@@ -140,8 +150,14 @@ class GatewaySettings:
             host=str(raw.get("host") or os.environ.get("AEGIS_HOST", "127.0.0.1")),
             port=int(raw.get("port") or os.environ.get("AEGIS_PORT", "8778")),
             default_provider=str(raw.get("default_provider") or os.environ.get("AEGIS_DEFAULT_PROVIDER", "ds_official")),
-            cf_relay_enabled=bool(raw.get("cf_relay_enabled", False)),
-            cf_relay_base_url=str(raw.get("cf_relay_base_url") or os.environ.get("AEGIS_CF_RELAY_URL", "")).strip(),
+            cf_relay_enabled=bool(raw.get("cf_trans_enabled", raw.get("cf_relay_enabled", False))),
+            cf_relay_base_url=str(
+                raw.get("cf_trans_base_url")
+                or raw.get("cf_relay_base_url")
+                or os.environ.get("AEGIS_CF_TRANS_URL")
+                or os.environ.get("AEGIS_CF_RELAY_URL")
+                or ""
+            ).strip(),
             initial_concurrency=int(raw.get("initial_concurrency") or os.environ.get("AEGIS_INIT_CONCURRENCY", "2")),
             max_concurrency=int(raw.get("max_concurrency") or os.environ.get("AEGIS_MAX_CONCURRENCY", "8")),
             window_rollover_tokens=int(raw.get("window_rollover_tokens") or os.environ.get("AEGIS_ROLLOVER_TOKENS", "100000")),

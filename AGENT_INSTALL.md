@@ -1,0 +1,56 @@
+# Agent 自装配说明（`AGENT_INSTALL.md`）
+
+本文件面向任意具备文件与终端工具的 Coding Agent（包括未修改的 Windows / macOS / Linux 原版 DSH 非聊天模式）。当用户对你许愿“帮我装好 DSH_GetAway 的 8778 网关”时，请严格按以下 **4 条安全铁律 + 4 步流程**执行。
+
+## 安全铁律（严禁违背）
+1. **先备份再改动**：修改任何用户原有配置文件（如 `~/.dsh/profiles/desktop/cordis.patch.yml`）前，必须先生成带时间戳的 `.bak` 备份。
+2. **只新增、不劫持**：仅并列新增一个 `8778-Anty` 供应商，**严禁删除、覆盖或劫持**用户原有的默认模型、原有提示词规则或 `deepseek-account` 登录态。
+3. **零外传密钥**：不打印、不上传、不把任何真实 API Key 写入仓库或日志；网关会自动继承本机已有 `DEEPSEEK_API_KEY` 环境变量或本地 `.env`。
+4. **默认关 `CF_Trans`**：保持 `cf_trans_enabled = false`，默认直连官方端点，不配置任何外部第三方中转地址。
+
+## 4 步自装配流程
+
+### Step 1：安装依赖并自检（隔离 `.venv-easy`）
+- **macOS / Linux**：
+  ```sh
+  sh easy-to-play/install.sh --cn --check-only
+  ```
+- **Windows PowerShell**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File easy-to-play\install.ps1 -CnMirror -CheckOnly
+  ```
+确认输出 `passed`（全部用例通过）后再继续。
+
+### Step 2：启动本地 `8778` 网关
+- **macOS / Linux**：
+  ```sh
+  AEGIS_PORT=8778 .venv-easy/bin/uvicorn aegis_fastapi.app:app --host 127.0.0.1 --port 8778
+  ```
+- **Windows PowerShell**：
+  ```powershell
+  $env:AEGIS_PORT="8778"; .venv-easy\Scripts\uvicorn.exe aegis_fastapi.app:app --host 127.0.0.1 --port 8778
+  ```
+
+### Step 3：调用自动认领接口核验环境
+请求 `GET http://127.0.0.1:8778/gw/bootstrap`，核对：
+- `ok: true`
+- `cf_relay_enabled: false`（`CF_Trans` 关闭）
+- `runtime_feel.host` 与当前系统一致
+- `dsh_claim_hint` 返回 `baseURL: http://127.0.0.1:8778/v1`、`model: dsh_official_test/deepseek-flash`
+
+### Step 4：在用户 DSH 配置中并列新增 `8778-Anty`（可选）
+仅在征得用户确认并完成 `.bak` 备份后，在 `llm-pi-ai.config.providers` 下**追加**以下节点（不改动用户原有默认项）：
+
+```yaml
+      8778-Anty:
+        displayName: 8778-Anty (本地治理底座 · 官方 V4.1-Flash)
+        apiKeyEnv: DEEPSEEK_API_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:8778/v1
+        models:
+          - id: dsh_official_test/deepseek-flash
+            name: DeepSeek V4.1 Flash (8778-Anty)
+            contextWindow: 128000
+```
+
+完成后向用户汇报：备份文件路径、`http://127.0.0.1:8778/health` 状态、以及随时可一键切回原版供应商的回退方式。
