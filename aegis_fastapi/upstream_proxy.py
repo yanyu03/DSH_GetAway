@@ -9,6 +9,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+try:
+    import httpx as _httpx
+except Exception:
+    _httpx = None
+
 from aegis_fastapi.config import GatewaySettings, inherit_deepseek_api_key
 from aegis_fastapi.decorators import GatewayPolicyError
 
@@ -20,6 +25,14 @@ class UpstreamProxyService:
         self.settings = settings
         self._lock = threading.Lock()
         self._records: list[dict[str, Any]] = []
+        self._http_client = (
+            _httpx.Client(
+                timeout=120.0,
+                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0),
+            )
+            if _httpx is not None
+            else None
+        )
 
     def resolve_provider(self, provider_hint: str | None = None, model_name: str = "") -> tuple[str, dict[str, Any], str]:
         name = (provider_hint or "").strip()
@@ -98,36 +111,54 @@ class UpstreamProxyService:
         failover_used = False
         last_exc: Exception | None = None
         for idx, (ep, ep_cf) in enumerate(endpoints):
-            req = urllib.request.Request(
-                ep,
-                data=json.dumps(fwd_body, ensure_ascii=False).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {api_key}",
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=120) as resp:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                    status_code = resp.status
+            hdrs = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            }
+            payload_bytes = json.dumps(fwd_body, ensure_ascii=False).encode("utf-8")
+            if self._http_client is not None:
+                try:
+                    resp = self._http_client.post(ep, content=payload_bytes, headers=hdrs)
+                    raw = resp.text
+                    status_code = resp.status_code
+                    if status_code in (502, 503, 504) and idx + 1 < len(endpoints):
+                        continue
+                    if status_code >= 400:
+                        try:
+                            return status_code, json.loads(raw)
+                        except Exception:
+                            return status_code, {"ok": False, "code": "UPSTREAM_HTTP_ERROR", "error": raw[:400]}
                     used_cf = ep_cf
                     failover_used = idx > 0
                     break
-            except urllib.error.HTTPError as err:
-                raw = err.read().decode("utf-8", errors="replace")
-                status_code = err.code
-                if err.code in (502, 503, 504) and idx + 1 < len(endpoints):
-                    continue
+                except Exception as exc:
+                    last_exc = exc
+                    if idx + 1 < len(endpoints):
+                        continue
+                    raise GatewayPolicyError(502, "UPSTREAM_UNREACHABLE", f"Failed reaching {ep}: {exc}")
+            else:
+                req = urllib.request.Request(ep, data=payload_bytes, headers=hdrs, method="POST")
                 try:
-                    return err.code, json.loads(raw)
-                except Exception:
-                    return err.code, {"ok": False, "code": "UPSTREAM_HTTP_ERROR", "error": raw[:400]}
-            except Exception as exc:
-                last_exc = exc
-                if idx + 1 < len(endpoints):
-                    continue
-                raise GatewayPolicyError(502, "UPSTREAM_UNREACHABLE", f"Failed reaching {ep}: {exc}")
+                    with urllib.request.urlopen(req, timeout=120) as resp:
+                        raw = resp.read().decode("utf-8", errors="replace")
+                        status_code = resp.status
+                        used_cf = ep_cf
+                        failover_used = idx > 0
+                        break
+                except urllib.error.HTTPError as err:
+                    raw = err.read().decode("utf-8", errors="replace")
+                    status_code = err.code
+                    if err.code in (502, 503, 504) and idx + 1 < len(endpoints):
+                        continue
+                    try:
+                        return err.code, json.loads(raw)
+                    except Exception:
+                        return err.code, {"ok": False, "code": "UPSTREAM_HTTP_ERROR", "error": raw[:400]}
+                except Exception as exc:
+                    last_exc = exc
+                    if idx + 1 < len(endpoints):
+                        continue
+                    raise GatewayPolicyError(502, "UPSTREAM_UNREACHABLE", f"Failed reaching {ep}: {exc}")
         if not raw and last_exc is not None:
             raise GatewayPolicyError(502, "UPSTREAM_UNREACHABLE", str(last_exc))
 
