@@ -1,7 +1,17 @@
 """Clean, portable FastAPI application factory (v1.1 Easy Edition: Config Auto-Claim + Official-First Proxy + RuntimeFeel + PostLifeSpan)."""
 from __future__ import annotations
 
+import asyncio
+import gc
+import os
+import sys
+from contextlib import asynccontextmanager
 from typing import Any
+
+try:
+    import resource as _resource
+except Exception:
+    _resource = None
 
 from fastapi import Body, FastAPI, Header, Query
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -20,6 +30,25 @@ from aegis_fastapi.upstream_proxy import UpstreamProxyService, build_bootstrap_m
 from aegis_fastapi.watchdog import EasyWatchdog
 
 
+def _process_rss_mb() -> float | None:
+    if _resource is None:
+        return None
+    raw = _resource.getrusage(_resource.RUSAGE_SELF).ru_maxrss
+    # macOS reports bytes; Linux reports KiB
+    divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+    return round(raw / divisor, 1)
+
+
+def _open_fd_count() -> int | None:
+    for d in ("/proc/self/fd", "/dev/fd"):
+        if os.path.isdir(d):
+            try:
+                return len(os.listdir(d))
+            except Exception:
+                pass
+    return None
+
+
 def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     cfg = settings or GatewaySettings.from_config()
     lifespan_mgr = PostLifeSpanManager(
@@ -31,12 +60,45 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     cmd_service = LocalCommandSenderService(cfg, lifespan_mgr)
     proxy_service = UpstreamProxyService(cfg)
     watchdog = EasyWatchdog(consecutive_fail_limit=3)
+    gc_stats: dict[str, Any] = {"runs": 0, "collected_total": 0, "idle_sessions_swept": 0, "cache_entries_swept": 0}
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        # Tune cyclic GC thresholds to reduce stop-the-world pauses during SSE streaming
+        gc.set_threshold(1200, 15, 15)
+        interval_s = max(30.0, float(os.environ.get("AEGIS_GC_INTERVAL", "300")))
+
+        async def _hygiene_loop():
+            while True:
+                await asyncio.sleep(interval_s)
+                try:
+                    gc_stats["idle_sessions_swept"] += lifespan_mgr.sweep_idle_sessions(3600.0)
+                    gc_stats["cache_entries_swept"] += proxy_service.sweep_cache()
+                    collected = gc.collect(1)
+                    if gc.get_count()[2] >= 12:
+                        collected += gc.collect(2)
+                    gc_stats["runs"] += 1
+                    gc_stats["collected_total"] += int(collected)
+                except Exception:
+                    pass
+
+        bg_task = asyncio.create_task(_hygiene_loop())
+        try:
+            yield
+        finally:
+            bg_task.cancel()
+            try:
+                await bg_task
+            except asyncio.CancelledError:
+                pass
+            await proxy_service.aclose()
 
     app = FastAPI(
         title="Aegis Portable Gateway",
         version=cfg.version,
         docs_url=None,
         redoc_url=None,
+        lifespan=_lifespan,
     )
     app.add_middleware(PostLifeSpanMiddleware, manager=lifespan_mgr)
     app.add_middleware(ApiTokenAuthMiddleware)
@@ -65,6 +127,13 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
             "default_provider": cfg.default_provider,
             "cf_relay_enabled": cfg.cf_relay_enabled,
             "host_resources": {"disk_free_mb": disk_free_mb, "mem_avail_mb": mem_avail_mb},
+            "gc": {
+                "thresholds": list(gc.get_threshold()),
+                "counts": list(gc.get_count()),
+                "rss_mb": _process_rss_mb(),
+                "open_fds": _open_fd_count(),
+                **gc_stats,
+            },
             "runtime_feel": probe_runtime_feel(force=False)["host"],
             "post_lifespan": lifespan_mgr.snapshot(),
             "watchdog": watchdog.snapshot(),

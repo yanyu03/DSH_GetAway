@@ -203,8 +203,28 @@ class PostLifeSpanManager:
                 "initial_concurrency": self.initial_concurrency,
                 "max_concurrency": self.max_concurrency,
                 "active_leases": len(self._active_leases),
+                "tracked_sessions": len(self._sessions),
                 "stats": dict(self._stats),
             }
+
+    def sweep_idle_sessions(self, max_idle_seconds: float = 3600.0) -> int:
+        """Evict idle session state older than max_idle_seconds with zero active leases."""
+        now = time.time()
+        removed = 0
+        with self._lock:
+            self._sweep_expired_locked(now)
+            active_sids = {v["session_id"] for v in self._active_leases.values()}
+            stale = []
+            for sid, sess in self._sessions.items():
+                if sid in active_sids:
+                    continue
+                last_ts = sess["req_ts"][-1] if sess["req_ts"] else 0.0
+                if now - last_ts > max_idle_seconds:
+                    stale.append(sid)
+            for sid in stale:
+                self._sessions.pop(sid, None)
+                removed += 1
+        return removed
 
 
 class PostLifeSpanMiddleware:

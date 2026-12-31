@@ -234,6 +234,13 @@ def test_bounded_ram_ttl_cache_zero_disk_wear():
     assert snap["storage"] == "ram_only_zero_disk_wear"
     assert snap["entries"] == 2 and snap["hits"] == 2
 
+    # Verify /health exposes GC & resource hygiene metrics
+    with _make_client() as client:
+        h = client.get("/health").json()
+        assert "gc" in h and h["gc"]["thresholds"] == [1200, 15, 15]
+        assert "rss_mb" in h["gc"] and "runs" in h["gc"]
+
+
 
 
 

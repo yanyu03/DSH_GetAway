@@ -74,6 +74,12 @@ class BoundedTTLCache:
             self._store[key] = (exp, size_bytes, value)
             self._bytes += size_bytes
 
+    def sweep(self) -> int:
+        with self._lock:
+            before = len(self._store)
+            self._evict_expired_locked(time.time())
+            return before - len(self._store)
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             self._evict_expired_locked(time.time())
@@ -416,6 +422,21 @@ class UpstreamProxyService:
                     self._records = self._records[-200:]
 
         return _agen()
+
+    def sweep_cache(self) -> int:
+        return self._cache.sweep()
+
+    async def aclose(self) -> None:
+        if self._async_client is not None and not getattr(self._async_client, "is_closed", True):
+            try:
+                await self._async_client.aclose()
+            except Exception:
+                pass
+        if self._http_client is not None:
+            try:
+                self._http_client.close()
+            except Exception:
+                pass
 
     def telemetry_summary(self) -> dict[str, Any]:
         with self._lock:
