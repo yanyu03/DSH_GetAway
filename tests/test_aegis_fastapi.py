@@ -198,3 +198,21 @@ def test_optional_api_token_guard(monkeypatch):
     assert client.get("/gw/feel", headers={"X-Aegis-Token": "test-secret-token-123"}).status_code == 200
 
 
+def test_readonly_sre_guards_block_mutations():
+    client = _make_client()
+    feel = client.get("/gw/feel").json()
+    for s1, s2 in (
+        ("systemctl", "restart"),
+        ("wg", "showconf"),
+        ("warp-cli", "disconnect"),
+        ("ip", "flush"),
+        ("curl", "https://example.com"),
+    ):
+        r = client.post(
+            "/gw/cmd/prepare",
+            json={"session_id": "ro-sre", "fields": _valid_frame(feel, slot_1=s1, slot_2=s2)},
+        )
+        assert r.status_code == 400 and r.json()["code"] == "SYNTAX_READONLY_FLAG_BLOCKED", f"{s1} {s2}: {r.text}"
+
+
+

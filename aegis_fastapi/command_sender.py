@@ -27,8 +27,13 @@ ALLOWED_READONLY_HEADS: frozenset[str] = frozenset(
         "python3", "python", "node", "git", "ls", "stat", "df",
         "grep", "find", "wc", "head", "tail", "uname", "which",
         "sw_vers", "pmset", "sysctl", "hostname", "pwd",
+        "uptime", "free", "ip", "ss", "wg", "warp-cli", "systemctl", "curl",
     }
 )
+
+_IP_WRITE_TOKENS = frozenset({"add", "del", "delete", "set", "change", "replace", "flush", "append", "prepend"})
+_SYSTEMCTL_RO_VERBS = frozenset({"status", "is-active", "is-enabled", "list-units", "list-unit-files"})
+_WARP_RO_VERBS = frozenset({"status", "settings", "account", "--version", "-V"})
 
 
 class LocalCommandSenderService:
@@ -66,6 +71,24 @@ class LocalCommandSenderService:
             raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only 'pmset -g' is permitted.")
         if head == "sysctl" and any(a == "-w" or "=" in a for a in args):
             raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Write flags forbidden for sysctl.")
+        if head == "ip" and any(a.lower() in _IP_WRITE_TOKENS for a in args):
+            raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Mutating ip subcommands forbidden.")
+        if head == "wg" and (not args or args[0] != "show"):
+            raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only 'wg show' is permitted (no private keys).")
+        if head == "warp-cli":
+            non_flag = [a for a in args if not a.startswith("-")]
+            if not args or (non_flag and non_flag[0] not in _WARP_RO_VERBS) or (not non_flag and args[0] not in _WARP_RO_VERBS):
+                raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only warp-cli status/settings/account permitted.")
+        if head == "systemctl":
+            non_flag = [a for a in args if not a.startswith("-")]
+            if not non_flag or non_flag[0] not in _SYSTEMCTL_RO_VERBS:
+                raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only systemctl status/is-active/list-units permitted.")
+        if head == "curl":
+            urls = [a for a in args if not a.startswith("-") and "." in a]
+            if not urls or not all(u.endswith("/cdn-cgi/trace") for u in urls):
+                raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Read-only curl is restricted to */cdn-cgi/trace endpoints.")
+            if any(a in ("-o", "-O", "-X", "-d", "--data", "-T", "--upload-file") for a in args):
+                raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Write/mutating curl flags forbidden.")
 
         exe = self._resolve_executable(head)
         if not exe:
