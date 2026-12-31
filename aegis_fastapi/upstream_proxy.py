@@ -38,7 +38,7 @@ class UpstreamProxyService:
 
         pcfg = self.settings.providers[name]
         if not clean_model:
-            clean_model = str(pcfg.get("default_model") or "deepseek-chat")
+            clean_model = str(pcfg.get("default_model") or "deepseek-flash")
         return name, pcfg, clean_model
 
     def _resolve_api_key(self, pcfg: dict[str, Any], incoming_auth: str = "") -> tuple[str, str]:
@@ -82,6 +82,10 @@ class UpstreamProxyService:
         fwd_body = dict(body)
         fwd_body["model"] = target_model
         fwd_body["stream"] = False  # Easy v1.1 telemetry proxy uses JSON mode for clean accounting
+        if "thinking" not in fwd_body and isinstance(pcfg.get("default_thinking"), dict):
+            fwd_body["thinking"] = dict(pcfg["default_thinking"])
+        if "reasoning_effort" not in fwd_body and pcfg.get("default_reasoning_effort"):
+            fwd_body["reasoning_effort"] = str(pcfg["default_reasoning_effort"])
 
         req = urllib.request.Request(
             endpoint,
@@ -174,9 +178,11 @@ def build_bootstrap_manifest(
         "providers": {
             name: {
                 "display_name": p.get("display_name", name),
-                "default_model": p.get("default_model", "deepseek-chat"),
+                "default_model": p.get("default_model", "deepseek-flash"),
+                "default_thinking": p.get("default_thinking", {"type": "enabled"}),
+                "default_reasoning_effort": p.get("default_reasoning_effort", "high"),
                 "via_cf": bool(p.get("via_cf", False)),
-                "model_id_for_dsh": f"{name}/{p.get('default_model', 'deepseek-chat')}",
+                "model_id_for_dsh": f"{name}/{p.get('default_model', 'deepseek-flash')}",
             }
             for name, p in settings.providers.items()
         },
@@ -200,6 +206,8 @@ def build_bootstrap_manifest(
             "api": "openai-completions",
             "baseURL": f"{base}/v1",
             "apiKeyEnv": "DEEPSEEK_API_KEY",
-            "model": "dsh_official_test/deepseek-chat",
+            "model": "dsh_official_test/deepseek-flash",
+            "thinking": {"type": "enabled"},
+            "reasoningEffort": "high",
         },
     }

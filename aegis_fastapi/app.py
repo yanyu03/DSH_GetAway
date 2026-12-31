@@ -16,6 +16,7 @@ from aegis_fastapi.middlewares import (
 )
 from aegis_fastapi.runtime_feel import probe_runtime_feel
 from aegis_fastapi.upstream_proxy import UpstreamProxyService, build_bootstrap_manifest
+from aegis_fastapi.watchdog import EasyWatchdog
 
 
 def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
@@ -28,6 +29,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     )
     cmd_service = LocalCommandSenderService(cfg, lifespan_mgr)
     proxy_service = UpstreamProxyService(cfg)
+    watchdog = EasyWatchdog(consecutive_fail_limit=3)
 
     app = FastAPI(
         title="Aegis Portable Gateway",
@@ -51,7 +53,23 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
             "cf_relay_enabled": cfg.cf_relay_enabled,
             "runtime_feel": probe_runtime_feel(force=False)["host"],
             "post_lifespan": lifespan_mgr.snapshot(),
+            "watchdog": watchdog.snapshot(),
         }
+
+    @app.post("/gw/watchdog/event")
+    def post_watchdog_event(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        sid = str(payload.get("session_id") or "default")
+        kind = str(payload.get("kind") or "tool")
+        if kind == "llm_finish":
+            sig = watchdog.inspect_llm_finish(sid, str(payload.get("finish_reason") or ""))
+        else:
+            sig = watchdog.record_tool_outcome(
+                sid,
+                str(payload.get("tool") or "unknown"),
+                bool(payload.get("ok", True)),
+                str(payload.get("detail") or ""),
+            )
+        return {"ok": True, "signal": sig, "watchdog": watchdog.snapshot()}
 
     @app.get("/gw/bootstrap")
     def get_bootstrap() -> dict[str, Any]:

@@ -78,22 +78,26 @@ def load_json_config(path: str | None = None) -> dict[str, Any]:
 def default_providers() -> dict[str, dict[str, Any]]:
     return {
         "ds_official": {
-            "display_name": "DeepSeek Official (Direct)",
+            "display_name": "DeepSeek Official (V4.1-Flash Direct)",
             "base_url": "https://api.deepseek.com/v1",
-            "default_model": "deepseek-chat",
+            "default_model": "deepseek-flash",
+            "default_thinking": {"type": "enabled"},
+            "default_reasoning_effort": "high",
             "via_cf": False,
             "api_key_env": "DEEPSEEK_API_KEY",
-            "description": "Default direct official DeepSeek API (no CF relay).",
+            "description": "Default direct official DeepSeek-V4.1-Flash API (thinking enabled, no CF relay).",
         },
         "dsh_official_test": {
-            "display_name": "DSH Official Test (8778 Easy Governance)",
+            "display_name": "DSH Official Test (8778 Easy · V4.1-Flash)",
             "base_url": "https://api.deepseek.com/v1",
-            "default_model": "deepseek-chat",
+            "default_model": "deepseek-flash",
+            "default_thinking": {"type": "enabled"},
+            "default_reasoning_effort": "high",
             "via_cf": False,
             "api_key_env": "DEEPSEEK_API_KEY",
             "governance_mode": "easy_v1_1",
             "window_rollover_tokens": 100000,
-            "description": "Official DeepSeek upstream with 8778 Easy governance & telemetry.",
+            "description": "Official DeepSeek-V4.1-Flash upstream with 8778 Easy governance & default thinking.",
         },
     }
 
