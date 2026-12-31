@@ -1,0 +1,205 @@
+"""Official-first OpenAI-compatible upstream proxy & DSH Agent Auto-Claim bootstrap."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+from aegis_fastapi.config import GatewaySettings, inherit_deepseek_api_key
+from aegis_fastapi.decorators import GatewayPolicyError
+
+
+class UpstreamProxyService:
+    """Routes /v1/chat/completions to official DeepSeek by default (CF relay OFF unless explicitly configured)."""
+
+    def __init__(self, settings: GatewaySettings):
+        self.settings = settings
+        self._lock = threading.Lock()
+        self._records: list[dict[str, Any]] = []
+
+    def resolve_provider(self, provider_hint: str | None = None, model_name: str = "") -> tuple[str, dict[str, Any], str]:
+        name = (provider_hint or "").strip()
+        clean_model = model_name.strip()
+
+        if not name and "/" in clean_model:
+            prefix, rest = clean_model.split("/", 1)
+            if prefix in self.settings.providers:
+                name = prefix
+                clean_model = rest
+
+        if not name:
+            name = self.settings.default_provider
+        if name not in self.settings.providers:
+            raise GatewayPolicyError(400, "UNKNOWN_PROVIDER", f"Unknown provider '{name}'.")
+
+        pcfg = self.settings.providers[name]
+        if not clean_model:
+            clean_model = str(pcfg.get("default_model") or "deepseek-chat")
+        return name, pcfg, clean_model
+
+    def _resolve_api_key(self, pcfg: dict[str, Any], incoming_auth: str = "") -> tuple[str, str]:
+        env_key_name = str(pcfg.get("api_key_env") or "DEEPSEEK_API_KEY")
+        if env_key_name == "DEEPSEEK_API_KEY":
+            inherited, src = inherit_deepseek_api_key()
+            if inherited:
+                return inherited, src
+        env_val = os.environ.get(env_key_name, "").strip()
+        if env_val:
+            return env_val, f"env:{env_key_name}"
+        if incoming_auth.lower().startswith("bearer "):
+            tok = incoming_auth[7:].strip()
+            if tok and tok not in ("local", "aegis", "none", "test"):
+                return tok, "header:authorization"
+        return "", "missing"
+
+    def _resolve_endpoint(self, pcfg: dict[str, Any]) -> tuple[str, bool]:
+        wants_cf = bool(pcfg.get("via_cf", False))
+        if wants_cf and self.settings.cf_relay_enabled and self.settings.cf_relay_base_url:
+            return self.settings.cf_relay_base_url.rstrip("/") + "/chat/completions", True
+        base_url = str(pcfg.get("base_url") or "https://api.deepseek.com/v1").rstrip("/")
+        return base_url + "/chat/completions", False
+
+    def forward_chat_completion(
+        self,
+        body: dict[str, Any],
+        provider_hint: str | None = None,
+        incoming_auth: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        prov_name, pcfg, target_model = self.resolve_provider(provider_hint, str(body.get("model") or ""))
+        api_key, key_src = self._resolve_api_key(pcfg, incoming_auth)
+        if not api_key:
+            raise GatewayPolicyError(
+                401,
+                "UPSTREAM_API_KEY_MISSING",
+                f"No API key inherited for provider '{prov_name}'. Set {pcfg.get('api_key_env', 'DEEPSEEK_API_KEY')}.",
+            )
+
+        endpoint, used_cf = self._resolve_endpoint(pcfg)
+        fwd_body = dict(body)
+        fwd_body["model"] = target_model
+        fwd_body["stream"] = False  # Easy v1.1 telemetry proxy uses JSON mode for clean accounting
+
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(fwd_body, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                status_code = resp.status
+        except urllib.error.HTTPError as err:
+            raw = err.read().decode("utf-8", errors="replace")
+            try:
+                return err.code, json.loads(raw)
+            except Exception:
+                return err.code, {"ok": False, "code": "UPSTREAM_HTTP_ERROR", "error": raw[:400]}
+        except Exception as exc:
+            raise GatewayPolicyError(502, "UPSTREAM_UNREACHABLE", f"Failed reaching {endpoint}: {exc}")
+
+        wall_ms = round((time.perf_counter() - t0) * 1000, 1)
+        data = json.loads(raw)
+        usage = data.get("usage") or {}
+        pt = int(usage.get("prompt_tokens") or 0)
+        ct = int(usage.get("prompt_cache_hit_tokens") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+        ot = int(usage.get("completion_tokens") or 0)
+        hit_pct = round(100.0 * ct / pt, 1) if pt > 0 else 0.0
+        msg = ((data.get("choices") or [{}])[0]).get("message") or {}
+        think_chars = len(msg.get("reasoning_content") or "")
+
+        rec = {
+            "ts": round(time.time(), 2),
+            "provider": prov_name,
+            "model": target_model,
+            "via_cf": used_cf,
+            "key_source": key_src,
+            "wall_ms": wall_ms,
+            "prompt_tokens": pt,
+            "cached_tokens": ct,
+            "cache_hit_pct": hit_pct,
+            "completion_tokens": ot,
+            "think_chars": think_chars,
+            "rollover_advised": pt >= self.settings.window_rollover_tokens,
+        }
+        with self._lock:
+            self._records.append(rec)
+            if len(self._records) > 200:
+                self._records = self._records[-200:]
+        return status_code, data
+
+    def telemetry_summary(self) -> dict[str, Any]:
+        with self._lock:
+            recs = list(self._records)
+        tot_pt = sum(r["prompt_tokens"] for r in recs)
+        tot_ct = sum(r["cached_tokens"] for r in recs)
+        tot_ot = sum(r["completion_tokens"] for r in recs)
+        return {
+            "ok": True,
+            "requests": len(recs),
+            "prompt_tokens": tot_pt,
+            "cached_tokens": tot_ct,
+            "cache_hit_pct": round(100.0 * tot_ct / tot_pt, 1) if tot_pt else 0.0,
+            "completion_tokens": tot_ot,
+            "recent": recs[-10:],
+        }
+
+
+def build_bootstrap_manifest(
+    settings: GatewaySettings,
+    feel: dict[str, Any],
+    lifespan_snap: dict[str, Any],
+) -> dict[str, Any]:
+    """Single-call Agent Auto-Claim manifest so DSH Agents adopt the gateway via config."""
+    _, key_src = inherit_deepseek_api_key()
+    base = f"http://{settings.host}:{settings.port}"
+    return {
+        "ok": True,
+        "schema": "aegis.bootstrap.v1",
+        "version": settings.version,
+        "gateway_base_url": base,
+        "openai_base_url": f"{base}/v1",
+        "default_provider": settings.default_provider,
+        "cf_relay_enabled": settings.cf_relay_enabled,
+        "auth_inherited": key_src != "none",
+        "auth_source": key_src,
+        "providers": {
+            name: {
+                "display_name": p.get("display_name", name),
+                "default_model": p.get("default_model", "deepseek-chat"),
+                "via_cf": bool(p.get("via_cf", False)),
+                "model_id_for_dsh": f"{name}/{p.get('default_model', 'deepseek-chat')}",
+            }
+            for name, p in settings.providers.items()
+        },
+        "governance": {
+            "default_access": "read_only",
+            "window_rollover_tokens": settings.window_rollover_tokens,
+            "post_lifespan": {
+                "initial_concurrency": lifespan_snap.get("initial_concurrency"),
+                "max_concurrency": lifespan_snap.get("max_concurrency"),
+            },
+            "cmd_routes": {
+                "feel": "/gw/feel",
+                "status": "/gw/cmd/status",
+                "prepare": "/gw/cmd/prepare",
+                "send": "/gw/cmd/send",
+            },
+        },
+        "runtime_feel": feel,
+        "dsh_claim_hint": {
+            "provider_id": "dsh-official-test",
+            "api": "openai-completions",
+            "baseURL": f"{base}/v1",
+            "apiKeyEnv": "DEEPSEEK_API_KEY",
+            "model": "dsh_official_test/deepseek-chat",
+        },
+    }

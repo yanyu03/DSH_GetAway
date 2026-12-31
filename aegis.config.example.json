@@ -1,0 +1,28 @@
+{
+  "host": "127.0.0.1",
+  "port": 8778,
+  "default_provider": "ds_official",
+  "cf_relay_enabled": false,
+  "cf_relay_base_url": "",
+  "initial_concurrency": 2,
+  "max_concurrency": 8,
+  "window_rollover_tokens": 100000,
+  "providers": {
+    "ds_official": {
+      "display_name": "DeepSeek Official (Direct)",
+      "base_url": "https://api.deepseek.com/v1",
+      "default_model": "deepseek-chat",
+      "via_cf": false,
+      "api_key_env": "DEEPSEEK_API_KEY"
+    },
+    "dsh_official_test": {
+      "display_name": "DSH Official Test (8778 Easy Governance)",
+      "base_url": "https://api.deepseek.com/v1",
+      "default_model": "deepseek-chat",
+      "via_cf": false,
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "governance_mode": "easy_v1_1",
+      "window_rollover_tokens": 100000
+    }
+  }
+}

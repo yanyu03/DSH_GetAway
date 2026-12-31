@@ -1,4 +1,4 @@
-"""Clean, portable FastAPI application factory (built-in RuntimeFeel + PostLifeSpan, zero extra tools)."""
+"""Clean, portable FastAPI application factory (v1.1 Easy Edition: Config Auto-Claim + Official-First Proxy + RuntimeFeel + PostLifeSpan)."""
 from __future__ import annotations
 
 from typing import Any
@@ -15,10 +15,11 @@ from aegis_fastapi.middlewares import (
     RequestContextMiddleware,
 )
 from aegis_fastapi.runtime_feel import probe_runtime_feel
+from aegis_fastapi.upstream_proxy import UpstreamProxyService, build_bootstrap_manifest
 
 
 def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
-    cfg = settings or GatewaySettings()
+    cfg = settings or GatewaySettings.from_config()
     lifespan_mgr = PostLifeSpanManager(
         initial_concurrency=cfg.initial_concurrency,
         max_concurrency=cfg.max_concurrency,
@@ -26,6 +27,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         max_requests_per_window=cfg.max_requests_per_window,
     )
     cmd_service = LocalCommandSenderService(cfg, lifespan_mgr)
+    proxy_service = UpstreamProxyService(cfg)
 
     app = FastAPI(
         title="Aegis Portable Gateway",
@@ -45,9 +47,28 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "version": cfg.version,
+            "default_provider": cfg.default_provider,
+            "cf_relay_enabled": cfg.cf_relay_enabled,
             "runtime_feel": probe_runtime_feel(force=False)["host"],
             "post_lifespan": lifespan_mgr.snapshot(),
         }
+
+    @app.get("/gw/bootstrap")
+    def get_bootstrap() -> dict[str, Any]:
+        return build_bootstrap_manifest(cfg, probe_runtime_feel(force=False), lifespan_mgr.snapshot())
+
+    @app.get("/gw/providers")
+    def get_providers() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "default_provider": cfg.default_provider,
+            "cf_relay_enabled": cfg.cf_relay_enabled,
+            "providers": cfg.providers,
+        }
+
+    @app.get("/gw/telemetry")
+    def get_telemetry() -> dict[str, Any]:
+        return proxy_service.telemetry_summary()
 
     @app.get("/gw/feel")
     def get_runtime_feel(force: bool = Query(default=False)) -> dict[str, Any]:
@@ -77,6 +98,19 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         x_gw_ticket: str = Header(default=""),
     ) -> dict[str, Any]:
         return cmd_service.send(body=payload, ticket_header=x_gw_ticket)
+
+    @app.post("/v1/chat/completions")
+    def post_chat_completions(
+        payload: dict[str, Any] = Body(...),
+        authorization: str = Header(default=""),
+        x_gw_provider: str | None = Header(default=None),
+    ) -> JSONResponse:
+        status_code, data = proxy_service.forward_chat_completion(
+            body=payload,
+            provider_hint=x_gw_provider,
+            incoming_auth=authorization,
+        )
+        return JSONResponse(status_code=status_code, content=data)
 
     return app
 

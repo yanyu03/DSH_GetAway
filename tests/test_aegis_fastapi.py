@@ -42,6 +42,25 @@ def test_health_and_builtin_runtime_feel():
     assert feel["shell"]["kind"] != "Unknown"
 
 
+def test_bootstrap_autoclaim_and_default_cf_disabled():
+    client = _make_client()
+    bs = client.get("/gw/bootstrap")
+    assert bs.status_code == 200
+    data = bs.json()
+    assert data["ok"] is True
+    assert data["default_provider"] == "ds_official"
+    assert data["cf_relay_enabled"] is False
+    assert "dsh_official_test" in data["providers"]
+    assert data["providers"]["ds_official"]["via_cf"] is False
+    assert data["providers"]["dsh_official_test"]["via_cf"] is False
+    assert data["dsh_claim_hint"]["provider_id"] == "dsh-official-test"
+
+    provs = client.get("/gw/providers").json()
+    assert provs["cf_relay_enabled"] is False
+    assert "ds_official" in provs["providers"]
+    assert "dsh_official_test" in provs["providers"]
+
+
 def test_post_lifespan_slow_start_2_to_8_and_status_taxonomy():
     client = _make_client()
     feel = client.get("/gw/feel").json()
