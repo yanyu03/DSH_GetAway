@@ -192,6 +192,74 @@ class UpstreamProxyService:
                 self._records = self._records[-200:]
         return status_code, data
 
+    def stream_chat_completion(
+        self,
+        body: dict[str, Any],
+        provider_hint: str | None = None,
+        incoming_auth: str = "",
+    ):
+        """Yield raw SSE bytes from upstream when client requests stream=true (DSH desktop compatible)."""
+        prov_name, pcfg, target_model = self.resolve_provider(provider_hint, str(body.get("model") or ""))
+        api_key, key_src = self._resolve_api_key(pcfg, incoming_auth)
+        if not api_key:
+            raise GatewayPolicyError(
+                401,
+                "UPSTREAM_API_KEY_MISSING",
+                f"No API key inherited for provider '{prov_name}'. Set {pcfg.get('api_key_env', 'DEEPSEEK_API_KEY')}.",
+            )
+        endpoint, used_cf = self._resolve_endpoint(pcfg)
+        fwd_body = dict(body)
+        fwd_body["model"] = target_model
+        fwd_body["stream"] = True
+        if "thinking" not in fwd_body and isinstance(pcfg.get("default_thinking"), dict):
+            fwd_body["thinking"] = dict(pcfg["default_thinking"])
+        if "reasoning_effort" not in fwd_body and pcfg.get("default_reasoning_effort"):
+            fwd_body["reasoning_effort"] = str(pcfg["default_reasoning_effort"])
+
+        hdrs = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "text/event-stream",
+        }
+        payload_bytes = json.dumps(fwd_body, ensure_ascii=False).encode("utf-8")
+
+        def _gen():
+            t0 = time.perf_counter()
+            if self._http_client is not None:
+                with self._http_client.stream("POST", endpoint, content=payload_bytes, headers=hdrs) as resp:
+                    for chunk in resp.iter_raw():
+                        if chunk:
+                            yield chunk
+            else:
+                req = urllib.request.Request(endpoint, data=payload_bytes, headers=hdrs, method="POST")
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    while True:
+                        chunk = resp.read(4096)
+                        if not chunk:
+                            break
+                        yield chunk
+            wall_ms = round((time.perf_counter() - t0) * 1000, 1)
+            with self._lock:
+                self._records.append({
+                    "ts": round(time.time(), 2),
+                    "provider": prov_name,
+                    "model": target_model,
+                    "via_cf": used_cf,
+                    "key_source": key_src,
+                    "wall_ms": wall_ms,
+                    "stream": True,
+                    "prompt_tokens": 0,
+                    "cached_tokens": 0,
+                    "cache_hit_pct": 0.0,
+                    "completion_tokens": 0,
+                    "think_chars": 0,
+                    "rollover_advised": False,
+                })
+                if len(self._records) > 200:
+                    self._records = self._records[-200:]
+
+        return _gen()
+
     def telemetry_summary(self) -> dict[str, Any]:
         with self._lock:
             recs = list(self._records)

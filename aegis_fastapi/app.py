@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import Body, FastAPI, Header, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from aegis_fastapi.command_sender import LocalCommandSenderService
 from aegis_fastapi.config import GatewaySettings
@@ -131,18 +131,33 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return cmd_service.send(body=payload, ticket_header=x_gw_ticket)
 
+    @app.get("/v1/models")
+    def get_v1_models() -> dict[str, Any]:
+        items = []
+        for pname, pcfg in cfg.providers.items():
+            mid = f"{pname}/{pcfg.get('default_model') or 'deepseek-flash'}"
+            items.append({"id": mid, "object": "model", "owned_by": pname})
+        return {"object": "list", "data": items}
+
     @app.post("/v1/chat/completions")
     def post_chat_completions(
         payload: dict[str, Any] = Body(...),
         authorization: str = Header(default=""),
         x_gw_provider: str | None = Header(default=None),
-    ) -> JSONResponse:
+    ):
         import os as _os
         gw_tok = _os.environ.get("AEGIS_API_TOKEN", "").strip()
         eff_auth = authorization
         if gw_tok and authorization.strip().lower().startswith("bearer "):
             if authorization.strip()[7:].strip() == gw_tok:
                 eff_auth = ""
+        if bool(payload.get("stream", False)):
+            stream_iter = proxy_service.stream_chat_completion(
+                body=payload,
+                provider_hint=x_gw_provider,
+                incoming_auth=eff_auth,
+            )
+            return StreamingResponse(stream_iter, media_type="text/event-stream")
         status_code, data = proxy_service.forward_chat_completion(
             body=payload,
             provider_hint=x_gw_provider,
