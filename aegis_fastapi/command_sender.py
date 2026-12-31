@@ -112,7 +112,11 @@ class LocalCommandSenderService:
             with self._lock:
                 self._stats["rejections"] += 1
             if err.status_code == 403:
-                self.lifespan.penalize(session_id)
+                new_granted = self.lifespan.penalize(session_id)
+                err.extra["penalty_applied"] = True
+                err.extra["granted_concurrency"] = new_granted
+            else:
+                err.extra.setdefault("penalty_applied", False)
             raise
 
         ticket_id = f"tk_{secrets.token_hex(8)}"

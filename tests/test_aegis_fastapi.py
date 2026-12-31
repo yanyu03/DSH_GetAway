@@ -120,10 +120,13 @@ def test_decorators_whitespace_and_readonly_enforcement():
     )
     assert r_ro.status_code == 403 and r_ro.json()["code"] == "READ_ONLY_BLOCKED"
 
-    # Out-of-scope path => 403
+    # Out-of-scope path => 403 (with explicit penalty_applied=True)
     bad_path = _valid_frame(feel, slot_1="ls", slot_2="/etc")
     r_path = client.post("/gw/cmd/prepare", json={"session_id": "dec-s", "fields": bad_path})
-    assert r_path.status_code == 403 and r_path.json()["code"] == "PATH_OUT_OF_SCOPE"
+    assert r_path.status_code == 403
+    assert r_path.json()["code"] == "PATH_OUT_OF_SCOPE"
+    assert r_path.json()["penalty_applied"] is True
+    assert "granted_concurrency" in r_path.json()
 
 
 def test_global_rate_limit_10_per_min_and_multitenant_10_lock():

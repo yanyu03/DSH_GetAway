@@ -1,31 +1,50 @@
-"""Standardized FastAPI middlewares: RequestContextMiddleware & PostLifeSpanMiddleware."""
+"""Standardized Pure-ASGI middlewares: RequestContextMiddleware, ApiTokenAuthMiddleware & PostLifeSpanMiddleware."""
 from __future__ import annotations
 
+import hmac
+import json
+import os
 import threading
 import time
 import uuid
 from collections import deque
 from typing import Any
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import Response
+from starlette.datastructures import MutableHeaders
 
 
-class RequestContextMiddleware(BaseHTTPMiddleware):
-    """Attach X-Request-ID, X-Response-Time-Ms, and baseline security headers."""
+def _get_header(scope: dict[str, Any], name_lower: bytes) -> str:
+    for k, v in scope.get("headers") or ():
+        if k.lower() == name_lower:
+            return v.decode("latin-1").strip()
+    return ""
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        request_id = request.headers.get("X-Request-ID") or f"req_{uuid.uuid4().hex[:12]}"
-        request.state.request_id = request_id
+
+class RequestContextMiddleware:
+    """Pure ASGI middleware attaching X-Request-ID, X-Response-Time-Ms & baseline security headers (zero SSE buffering)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        request_id = _get_header(scope, b"x-request-id") or f"req_{uuid.uuid4().hex[:12]}"
+        scope.setdefault("state", {})["request_id"] = request_id
         started = time.perf_counter()
-        response = await call_next(request)
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
-        response.headers["X-Request-ID"] = request_id
-        response.headers["X-Response-Time-Ms"] = str(elapsed_ms)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        return response
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-ID"] = request_id
+                headers["X-Response-Time-Ms"] = str(elapsed_ms)
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["X-Frame-Options"] = "DENY"
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 class PostLifeSpanManager:
@@ -188,43 +207,56 @@ class PostLifeSpanManager:
             }
 
 
-class PostLifeSpanMiddleware(BaseHTTPMiddleware):
-    """FastAPI middleware sweeping expired leases & exposing X-GW-Concurrency-Quota headers."""
+class PostLifeSpanMiddleware:
+    """Pure ASGI middleware exposing X-GW-Concurrency-Quota headers with zero SSE body wrapping."""
 
     def __init__(self, app, manager: PostLifeSpanManager):
-        super().__init__(app)
+        self.app = app
         self.manager = manager
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        response = await call_next(request)
-        if request.url.path.startswith("/gw/cmd"):
-            session_id = request.headers.get("X-GW-Session") or "default"
-            granted, max_cap = self.manager.session_quota(session_id)
-            response.headers["X-GW-Concurrency-Quota"] = f"{granted}/{max_cap}"
-        return response
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or not str(scope.get("path") or "").startswith("/gw/cmd"):
+            await self.app(scope, receive, send)
+            return
+        session_id = _get_header(scope, b"x-gw-session") or "default"
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                granted, max_cap = self.manager.session_quota(session_id)
+                headers = MutableHeaders(scope=message)
+                headers["X-GW-Concurrency-Quota"] = f"{granted}/{max_cap}"
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
-class ApiTokenAuthMiddleware(BaseHTTPMiddleware):
-    """Optional Bearer / X-Aegis-Token guard for internet-exposed gateways (active only when AEGIS_API_TOKEN is set)."""
+class ApiTokenAuthMiddleware:
+    """Pure ASGI optional Bearer / X-Aegis-Token guard (active only when AEGIS_API_TOKEN is set; zero SSE wrapping)."""
 
     def __init__(self, app, token: str | None = None):
-        super().__init__(app)
-        import os as _os
-        self._token = (token if token is not None else _os.environ.get("AEGIS_API_TOKEN", "")).strip()
+        self.app = app
+        self._token = (token if token is not None else os.environ.get("AEGIS_API_TOKEN", "")).strip()
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        if not self._token or request.url.path == "/health":
-            return await call_next(request)
-        import hmac as _hmac
-        from starlette.responses import JSONResponse as _JSONResponse
-
-        auth = request.headers.get("Authorization", "").strip()
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or not self._token or scope.get("path") == "/health":
+            await self.app(scope, receive, send)
+            return
+        auth = _get_header(scope, b"authorization")
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-        hdr_tok = request.headers.get("X-Aegis-Token", "").strip()
+        hdr_tok = _get_header(scope, b"x-aegis-token")
         candidate = bearer or hdr_tok
-        if not candidate or not _hmac.compare_digest(candidate, self._token):
-            return _JSONResponse(
-                status_code=401,
-                content={"ok": False, "code": "API_TOKEN_REQUIRED", "error": "Valid Authorization Bearer or X-Aegis-Token required."},
-            )
-        return await call_next(request)
+        if not candidate or not hmac.compare_digest(candidate, self._token):
+            body = json.dumps(
+                {"ok": False, "code": "API_TOKEN_REQUIRED", "error": "Valid Authorization Bearer or X-Aegis-Token required."}
+            ).encode("utf-8")
+            await send({
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return
+        await self.app(scope, receive, send)
