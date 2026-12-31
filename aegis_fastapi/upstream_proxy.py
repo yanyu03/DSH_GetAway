@@ -1,12 +1,15 @@
 """Official-first OpenAI-compatible upstream proxy & DSH Agent Auto-Claim bootstrap."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import os
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from typing import Any
 
 try:
@@ -18,6 +21,68 @@ from aegis_fastapi.config import GatewaySettings, inherit_deepseek_api_key
 from aegis_fastapi.decorators import GatewayPolicyError
 
 
+class BoundedTTLCache:
+    """Zero-disk-wear in-memory LRU cache with TTL & hard byte ceiling (safe for 2 GB VPS)."""
+
+    def __init__(self, ttl_seconds: float = 3600.0, max_entries: int = 256, max_bytes: int = 12 * 1024 * 1024):
+        self.ttl_seconds = float(ttl_seconds)
+        self.max_entries = int(max_entries)
+        self.max_bytes = int(max_bytes)
+        self._lock = threading.Lock()
+        self._store: OrderedDict[str, tuple[float, int, Any]] = OrderedDict()
+        self._bytes = 0
+        self.hits = 0
+        self.misses = 0
+
+    def _evict_expired_locked(self, now: float) -> None:
+        expired = [k for k, (exp, _, _) in self._store.items() if exp <= now]
+        for k in expired:
+            _, sz, _ = self._store.pop(k)
+            self._bytes -= sz
+
+    def get(self, key: str) -> Any | None:
+        now = time.time()
+        with self._lock:
+            self._evict_expired_locked(now)
+            item = self._store.get(key)
+            if item is None:
+                self.misses += 1
+                return None
+            self._store.move_to_end(key)
+            self.hits += 1
+            return item[2]
+
+    def set(self, key: str, value: Any, size_bytes: int) -> None:
+        if size_bytes <= 0 or size_bytes > self.max_bytes:
+            return
+        now = time.time()
+        exp = now + self.ttl_seconds
+        with self._lock:
+            self._evict_expired_locked(now)
+            if key in self._store:
+                _, old_sz, _ = self._store.pop(key)
+                self._bytes -= old_sz
+            while self._store and (len(self._store) >= self.max_entries or self._bytes + size_bytes > self.max_bytes):
+                _, (_, old_sz, _) = self._store.popitem(last=False)
+                self._bytes -= old_sz
+            self._store[key] = (exp, size_bytes, value)
+            self._bytes += size_bytes
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            self._evict_expired_locked(time.time())
+            return {
+                "storage": "ram_only_zero_disk_wear",
+                "ttl_seconds": self.ttl_seconds,
+                "entries": len(self._store),
+                "max_entries": self.max_entries,
+                "used_kb": round(self._bytes / 1024.0, 1),
+                "max_mb": round(self.max_bytes / (1024 * 1024), 1),
+                "hits": self.hits,
+                "misses": self.misses,
+            }
+
+
 class UpstreamProxyService:
     """Routes /v1/chat/completions to official DeepSeek by default (CF relay OFF unless explicitly configured)."""
 
@@ -25,10 +90,16 @@ class UpstreamProxyService:
         self.settings = settings
         self._lock = threading.Lock()
         self._records: list[dict[str, Any]] = []
+        self._cache = BoundedTTLCache(
+            ttl_seconds=float(os.environ.get("AEGIS_CACHE_TTL", "3600")),
+            max_entries=int(os.environ.get("AEGIS_CACHE_MAX_ENTRIES", "256")),
+            max_bytes=int(float(os.environ.get("AEGIS_CACHE_MAX_MB", "12")) * 1024 * 1024),
+        )
+        self._sse_pace_ms = float(os.environ.get("AEGIS_SSE_PACE_MS", "0"))
         self._http_client = (
             _httpx.Client(
                 timeout=120.0,
-                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0),
+                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=300.0),
             )
             if _httpx is not None
             else None
@@ -41,7 +112,7 @@ class UpstreamProxyService:
         if self._async_client is None or getattr(self._async_client, "is_closed", False):
             self._async_client = _httpx.AsyncClient(
                 timeout=_httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
-                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0),
+                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=300.0),
             )
         return self._async_client
 
@@ -111,6 +182,20 @@ class UpstreamProxyService:
         if "reasoning_effort" not in fwd_body and pcfg.get("default_reasoning_effort"):
             fwd_body["reasoning_effort"] = str(pcfg["default_reasoning_effort"])
 
+        cache_eligible = (
+            fwd_body.get("temperature") == 0
+            or fwd_body.get("temperature") == 0.0
+            or bool(fwd_body.pop("_aegis_cache_ok", False))
+        )
+        cache_key = ""
+        if cache_eligible:
+            cache_key = hashlib.sha256(
+                json.dumps({"p": prov_name, "m": target_model, "msgs": fwd_body.get("messages")}, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                return 200, cached
+
         t0 = time.perf_counter()
         endpoints = [(endpoint, used_cf)]
         fallback_url = str(pcfg.get("fallback_base_url") or "").strip().rstrip("/")
@@ -175,6 +260,8 @@ class UpstreamProxyService:
 
         wall_ms = round((time.perf_counter() - t0) * 1000, 1)
         data = json.loads(raw)
+        if cache_eligible and cache_key and status_code == 200:
+            self._cache.set(cache_key, data, len(raw.encode("utf-8")))
         usage = data.get("usage") or {}
         pt = int(usage.get("prompt_tokens") or 0)
         ct = int(usage.get("prompt_cache_hit_tokens") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
@@ -238,10 +325,19 @@ class UpstreamProxyService:
         async def _agen():
             t0 = time.perf_counter()
             pt = ct = ot = 0
+            pace_s = max(0.0, self._sse_pace_ms / 1000.0)
+            last_emit = 0.0
             aclient = self._get_async_client()
             if aclient is not None:
                 async with aclient.stream("POST", endpoint, content=payload_bytes, headers=hdrs) as resp:
                     async for line in resp.aiter_lines():
+                        if pace_s > 0.0 and line.startswith("data: ") and "[DONE]" not in line:
+                            now_p = time.perf_counter()
+                            if last_emit > 0.0:
+                                gap = now_p - last_emit
+                                if gap < pace_s:
+                                    await asyncio.sleep(pace_s - gap)
+                            last_emit = time.perf_counter()
                         # Flush every SSE line immediately without waiting for 16KB socket chunks
                         yield (line + "\n").encode("utf-8")
                         if line.startswith("data: ") and '"usage"' in line:
@@ -302,6 +398,8 @@ class UpstreamProxyService:
             "cached_tokens": tot_ct,
             "cache_hit_pct": round(100.0 * tot_ct / tot_pt, 1) if tot_pt else 0.0,
             "completion_tokens": tot_ot,
+            "sse_pace_ms": self._sse_pace_ms,
+            "temp_cache": self._cache.snapshot(),
             "recent": recs[-10:],
         }
 

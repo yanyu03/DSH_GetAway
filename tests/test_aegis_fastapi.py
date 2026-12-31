@@ -215,4 +215,22 @@ def test_readonly_sre_guards_block_mutations():
         assert r.status_code == 400 and r.json()["code"] == "SYNTAX_READONLY_FLAG_BLOCKED", f"{s1} {s2}: {r.text}"
 
 
+def test_bounded_ram_ttl_cache_zero_disk_wear():
+    from aegis_fastapi.upstream_proxy import BoundedTTLCache
+
+    c = BoundedTTLCache(ttl_seconds=3600.0, max_entries=2, max_bytes=1024)
+    assert c.get("k1") is None
+    c.set("k1", {"a": 1}, 400)
+    c.set("k2", {"b": 2}, 400)
+    assert c.get("k1") == {"a": 1}
+    # Adding k3 (400B) exceeds 1024B -> evicts LRU (k2)
+    c.set("k3", {"c": 3}, 400)
+    assert c.get("k2") is None
+    assert c.get("k1") == {"a": 1}
+    snap = c.snapshot()
+    assert snap["storage"] == "ram_only_zero_disk_wear"
+    assert snap["entries"] == 2 and snap["hits"] == 2
+
+
+
 
