@@ -14,7 +14,8 @@ except Exception:
     _resource = None
 
 from fastapi import Body, FastAPI, Header, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from aegis_fastapi.command_sender import LocalCommandSenderService
 from aegis_fastapi.config import GatewaySettings
@@ -27,6 +28,7 @@ from aegis_fastapi.middlewares import (
     RequestContextMiddleware,
 )
 from aegis_fastapi.runtime_feel import probe_runtime_feel
+from aegis_fastapi.rules_dispatch import RuleDispatchService
 from aegis_fastapi.upstream_proxy import UpstreamProxyService, build_bootstrap_manifest
 from aegis_fastapi.watchdog import EasyWatchdog
 
@@ -61,6 +63,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     cmd_service = LocalCommandSenderService(cfg, lifespan_mgr)
     proxy_service = UpstreamProxyService(cfg)
     watchdog = EasyWatchdog(consecutive_fail_limit=3)
+    rules_service = RuleDispatchService(rules_dir=cfg.rules_dir)
     gc_stats: dict[str, Any] = {"runs": 0, "collected_total": 0, "idle_sessions_swept": 0, "cache_entries_swept": 0}
 
     @asynccontextmanager
@@ -69,8 +72,8 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         _log = _logging.getLogger("uvicorn.error")
         # Tune cyclic GC thresholds to reduce stop-the-world pauses during SSE streaming
         gc.set_threshold(1200, 15, 15)
-        interval_s = max(30.0, float(os.environ.get("AEGIS_GC_INTERVAL", "300")))
-        idle_hard_evict_s = float(os.environ.get("AEGIS_CACHE_TTL", "3600")) + float(os.environ.get("AEGIS_CACHE_GRACE", "1800"))
+        interval_s = max(30.0, float(cfg.gc_interval_seconds))
+        idle_hard_evict_s = float(cfg.cache_ttl_seconds) + float(cfg.cache_grace_seconds)
         _log.info(
             "[aegis-gc] started thresholds=%s interval=%ss idle_evict=%ss (1h+30m grace)",
             list(gc.get_threshold()), int(interval_s), int(idle_hard_evict_s),
@@ -123,9 +126,16 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     async def handle_policy_error(_, exc: GatewayPolicyError) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
 
+    _frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
+    _index_html = os.path.join(_frontend_dir, "index.html")
+    if os.path.isdir(_frontend_dir):
+        app.mount("/ui/assets", StaticFiles(directory=_frontend_dir), name="ui_assets")
+
     @app.get("/", response_class=HTMLResponse)
     @app.get("/ui", response_class=HTMLResponse)
-    def get_dashboard() -> HTMLResponse:
+    def get_dashboard():
+        if os.path.isfile(_index_html):
+            return FileResponse(_index_html, media_type="text/html; charset=utf-8")
         return HTMLResponse(content=DASHBOARD_HTML)
 
     @app.get("/health")
@@ -144,6 +154,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "version": cfg.version,
+            "profile": cfg.profile,
             "default_provider": cfg.default_provider,
             "cf_relay_enabled": cfg.cf_relay_enabled,
             "host_resources": {"disk_free_mb": disk_free_mb, "mem_avail_mb": mem_avail_mb},
@@ -157,7 +168,37 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
             "runtime_feel": probe_runtime_feel(force=False)["host"],
             "post_lifespan": lifespan_mgr.snapshot(),
             "watchdog": watchdog.snapshot(),
+            "rules_dispatch": rules_service.snapshot(),
+            "open_cmd_mode": cfg.open_cmd_mode,
+            "byok_only": cfg.byok_only,
         }
+
+    @app.get("/gw/config")
+    def get_public_config() -> dict[str, Any]:
+        return cfg.to_public_spec()
+
+    @app.get("/gw/rules/catalog")
+    def get_rules_catalog() -> dict[str, Any]:
+        return rules_service.catalog(open_cmd_mode=cfg.open_cmd_mode)
+
+    @app.post("/gw/rules/request")
+    def post_rules_request(
+        request: Request,
+        payload: dict[str, Any] = Body(default_factory=dict),
+        x_gw_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tenant_id = str(getattr(request.state, "tenant_id", "local") or "local")
+        raw_sid = str(payload.get("session_id") or x_gw_session or "default")
+        scoped_sid = f"{tenant_id}:{raw_sid}" if tenant_id not in ("local", "owner") else raw_sid
+        packs = payload.get("packs") if isinstance(payload.get("packs"), list) else None
+        return rules_service.request_rules(
+            packs=packs,
+            intent=str(payload.get("intent") or ""),
+            session_id=scoped_sid,
+            discomfort=str(payload.get("discomfort") or ""),
+            feel=probe_runtime_feel(force=False),
+            open_cmd_mode=cfg.open_cmd_mode,
+        )
 
     @app.post("/gw/watchdog/event")
     def post_watchdog_event(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -242,8 +283,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         import secrets as _secrets
         tenant_id = str(getattr(request.state, "tenant_id", "local") or "local")
         gw_tok = os.environ.get("AEGIS_API_TOKEN", "").strip()
-        global_byok = os.environ.get("AEGIS_BYOK_ONLY", "false").strip().lower() in ("1", "true", "yes")
-        byok_only = global_byok or (tenant_id not in ("local", "owner"))
+        byok_only = cfg.byok_only or (tenant_id not in ("local", "owner"))
 
         eff_auth = authorization
         if authorization.strip().lower().startswith("bearer "):

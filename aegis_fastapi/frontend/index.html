@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aegis DSH Gateway · 状态看板</title>
+  <link rel="stylesheet" href="/ui/assets/css/bootstrap.min.css" />
+  <link rel="stylesheet" href="/ui/assets/css/theme.css" />
+</head>
+<body class="aegis-dark">
+  <div class="container-xl py-3 py-md-4 px-3 px-md-4">
+    <!-- Header -->
+    <div class="card mb-4">
+      <div class="card-body p-3 p-md-4">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center gap-3">
+          <div class="min-w-0">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <span class="aegis-dot" id="statusDot"></span>
+              <h1 class="h4 mb-0 fw-semibold">Aegis DSH Gateway</h1>
+              <span class="badge text-bg-info" id="verBadge">v1.2</span>
+              <span class="badge text-bg-secondary" id="profileBadge">LOCAL</span>
+              <span class="badge text-bg-dark border border-secondary" id="cmdModeBadge">STRICT-RO</span>
+            </div>
+            <div class="d-flex flex-wrap gap-2 mt-2" id="hostChips">
+              <span class="aegis-chip" id="hostSub">正在探测运行环境…</span>
+            </div>
+          </div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span class="badge text-bg-secondary" id="h2Badge">HTTP/2: --</span>
+            <span class="badge text-bg-secondary" id="paceBadge">Pacer: --</span>
+            <button class="btn btn-sm btn-outline-info text-nowrap" id="refreshBtn" type="button">立即刷新</button>
+            <button class="btn btn-sm btn-outline-secondary text-nowrap" id="toggleAutoBtn" type="button">自动刷新: 开</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Optional Token Auth Box -->
+    <div class="alert alert-warning d-none justify-content-between align-items-center flex-wrap gap-3 mb-4" id="authBox" role="alert">
+      <div class="small">
+        <strong>需要鉴权：</strong>当前网关开启了 <code class="aegis-mono">AEGIS_API_TOKEN</code>，请输入令牌读取遥测明细（仅存当前标签页 sessionStorage）。
+      </div>
+      <div class="d-flex gap-2 flex-grow-1 flex-sm-grow-0">
+        <input id="tokInput" type="password" class="form-control form-control-sm" placeholder="粘贴 AEGIS_API_TOKEN" />
+        <button id="saveTokBtn" type="button" class="btn btn-sm btn-primary text-nowrap">验证并加载</button>
+      </div>
+    </div>
+
+    <!-- KPI Grid: 1-col mobile, 2-col medium/side-pane, 4-col wide desktop -->
+    <div class="row g-3 mb-4">
+      <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100">
+          <div class="card-body p-3">
+            <div class="small aegis-muted mb-2">上游缓存命中率</div>
+            <div class="aegis-kpi-val aegis-mono mb-2" id="kpiHit">--%</div>
+            <div class="d-flex flex-wrap gap-1" id="kpiTokMeta">
+              <span class="aegis-chip">请求 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100">
+          <div class="card-body p-3">
+            <div class="small aegis-muted mb-2">进程内存 / 句柄 / GC</div>
+            <div class="aegis-kpi-val aegis-mono mb-2" id="kpiRss">-- MB</div>
+            <div class="d-flex flex-wrap gap-1" id="kpiGcMeta">
+              <span class="aegis-chip">FD --</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100">
+          <div class="card-body p-3">
+            <div class="small aegis-muted mb-2">并发锁与限流 (PostLifeSpan)</div>
+            <div class="aegis-kpi-val aegis-mono mb-2" id="kpiLease">0 / 10</div>
+            <div class="d-flex flex-wrap gap-1" id="kpiRateMeta">
+              <span class="aegis-chip">429拦截 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100">
+          <div class="card-body p-3">
+            <div class="small aegis-muted mb-2">1h+30m 纯内存临时缓存</div>
+            <div class="aegis-kpi-val aegis-mono mb-2" id="kpiCache">0 条</div>
+            <div class="d-flex flex-wrap gap-1" id="kpiCacheMeta">
+              <span class="aegis-chip">0 KB / 12 MB</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Second Row: On-Demand Rules Dispatch & Agent Config Entry -->
+    <div class="row g-3 mb-4">
+      <div class="col-12 col-lg-6">
+        <div class="card h-100">
+          <div class="card-body p-3">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+              <span class="small aegis-muted">按需规则下放 / 模型不适信号</span>
+              <span class="badge text-bg-dark border border-secondary aegis-mono">POST /gw/rules/request</span>
+            </div>
+            <div class="aegis-kpi-val aegis-mono mb-2" id="kpiRules">0 次</div>
+            <div class="d-flex flex-wrap gap-1" id="kpiRulesMeta">
+              <span class="aegis-chip">规则包 0</span>
+              <span class="aegis-chip">不适上报 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="col-12 col-lg-6">
+        <div class="card h-100">
+          <div class="card-body p-3">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+              <span class="small aegis-muted">统一配置入口（其他 Agent 零脑耗接管）</span>
+              <span class="badge text-bg-dark border border-secondary aegis-mono">GET /gw/config</span>
+            </div>
+            <div class="aegis-code-box aegis-mono mb-2" id="cfgCliHint">python3 -m aegis_fastapi.config init --profile local</div>
+            <div class="d-flex flex-wrap gap-1" id="cfgMeta">
+              <span class="aegis-chip">等待加载配置规范…</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recent Requests Table -->
+    <div class="card mb-4">
+      <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span class="fw-semibold">最近请求明细（实测吞吐与缓存）</span>
+        <span class="small aegis-muted aegis-mono" id="lastUpdated">--</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-sm table-striped align-middle aegis-table-wide">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>供应商 / 模型</th>
+              <th>模式</th>
+              <th class="text-end">输入</th>
+              <th class="text-end">缓存命中</th>
+              <th class="text-end">输出</th>
+              <th class="text-end">耗时</th>
+              <th class="text-end">速度</th>
+            </tr>
+          </thead>
+          <tbody id="reqTbody">
+            <tr><td colspan="8" class="text-center aegis-muted py-4">暂无请求记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Providers Table -->
+    <div class="card">
+      <div class="card-header fw-semibold">已配置供应商与零私货策略</div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle aegis-table-wide">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>名称</th>
+              <th>默认模型</th>
+              <th>上游地址</th>
+              <th>CF 转发</th>
+            </tr>
+          </thead>
+          <tbody id="provTbody">
+            <tr><td colspan="5" class="text-center aegis-muted py-4">加载中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/ui/assets/js/main.js"></script>
+</body>
+</html>

@@ -1,16 +1,70 @@
-"""Portable, host-agnostic configuration for Aegis FastAPI Gateway (v1.1 Easy Edition)."""
+"""Portable, host-agnostic configuration for Aegis FastAPI Gateway (v1.2 Unified Config).
+
+Single source of truth precedence:
+    Explicit Environment Variable > aegis.config.json > AEGIS_PROFILE preset defaults.
+No hardcoded host paths, no dead variables scattered across modules.
+"""
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
+
+
+PROFILE_PRESETS: dict[str, dict[str, Any]] = {
+    "local": {
+        "open_cmd_mode": False,
+        "byok_only": False,
+        "sse_pace_ms": 14.0,
+        "initial_concurrency": 2,
+        "max_concurrency": 8,
+        "rate_window_seconds": 10.0,
+        "max_requests_per_window": 24,
+        "max_slot_length": 28,
+    },
+    "sandbox": {
+        "open_cmd_mode": True,
+        "byok_only": False,
+        "sse_pace_ms": 0.0,
+        "initial_concurrency": 2,
+        "max_concurrency": 10,
+        "rate_window_seconds": 60.0,
+        "max_requests_per_window": 30,
+        "max_slot_length": 64,
+    },
+    "cloud": {
+        "open_cmd_mode": False,
+        "byok_only": True,
+        "sse_pace_ms": 0.0,
+        "initial_concurrency": 2,
+        "max_concurrency": 10,
+        "rate_window_seconds": 60.0,
+        "max_requests_per_window": 10,
+        "max_slot_length": 28,
+    },
+}
+
+
+def _parse_bool(val: Any, default: bool) -> bool:
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _default_allowed_roots() -> tuple[str, ...]:
     raw = os.environ.get("AEGIS_ALLOWED_ROOTS", "").strip()
     if raw:
-        parts = [os.path.realpath(os.path.expanduser(p.strip())) for p in raw.split(os.pathsep) if p.strip()]
+        # Support both OS pathsep (':' / ';') and comma-separated lists
+        sep_pat = r"[,;]+" if os.name == "nt" else r"[,:]+"
+        parts = [
+            os.path.realpath(os.path.expanduser(p.strip()))
+            for p in re.split(sep_pat, raw)
+            if p.strip()
+        ]
         if parts:
             return tuple(parts)
     return (os.path.realpath(os.getcwd()),)
@@ -95,24 +149,38 @@ def default_providers() -> dict[str, dict[str, Any]]:
             "default_reasoning_effort": "high",
             "via_cf": False,
             "api_key_env": "DEEPSEEK_API_KEY",
-            "governance_mode": "easy_v1_1",
+            "governance_mode": "easy_v1_2",
             "window_rollover_tokens": 100000,
             "description": "Official DeepSeek-V4.1-Flash upstream with 8778 Easy governance & default thinking.",
         },
     }
 
 
+def _resolve_profile(raw: dict[str, Any]) -> str:
+    p = (os.environ.get("AEGIS_PROFILE") or str(raw.get("profile") or "local")).strip().lower()
+    return p if p in PROFILE_PRESETS else "local"
+
+
+def _resolve_val(env_key: str, raw: dict[str, Any], raw_key: str, fallback: Any) -> Any:
+    ev = os.environ.get(env_key)
+    if ev is not None and ev.strip() != "":
+        return ev.strip()
+    if raw_key in raw and raw[raw_key] is not None and raw[raw_key] != "":
+        return raw[raw_key]
+    return fallback
+
+
 @dataclass(frozen=True)
 class GatewaySettings:
+    profile: str = field(default_factory=lambda: _resolve_profile({}))
     host: str = field(default_factory=lambda: os.environ.get("AEGIS_HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: int(os.environ.get("AEGIS_PORT", "8778")))
     default_provider: str = field(default_factory=lambda: os.environ.get("AEGIS_DEFAULT_PROVIDER", "ds_official"))
     cf_relay_enabled: bool = field(
-        default_factory=lambda: (
-            os.environ.get("AEGIS_CF_TRANS_ENABLED")
-            or os.environ.get("AEGIS_CF_RELAY_ENABLED")
-            or "false"
-        ).lower() in ("1", "true", "yes")
+        default_factory=lambda: _parse_bool(
+            os.environ.get("AEGIS_CF_TRANS_ENABLED") or os.environ.get("AEGIS_CF_RELAY_ENABLED"),
+            False,
+        )
     )
     cf_relay_base_url: str = field(
         default_factory=lambda: (
@@ -121,21 +189,79 @@ class GatewaySettings:
             or ""
         ).strip()
     )
+    open_cmd_mode: bool = field(default_factory=lambda: _parse_bool(os.environ.get("AEGIS_CMD_OPEN_MODE"), False))
+    byok_only: bool = field(default_factory=lambda: _parse_bool(os.environ.get("AEGIS_BYOK_ONLY"), False))
+    sse_pace_ms: float = field(default_factory=lambda: float(os.environ.get("AEGIS_SSE_PACE_MS", "0")))
+    gc_interval_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_GC_INTERVAL", "300")))
+    cache_ttl_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_CACHE_TTL", "3600")))
+    cache_grace_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_CACHE_GRACE", "1800")))
+    rules_dir: str = field(default_factory=lambda: os.environ.get("AEGIS_RULES_DIR", "").strip())
     ticket_ttl_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_TICKET_TTL", "30.0")))
     initial_concurrency: int = field(default_factory=lambda: int(os.environ.get("AEGIS_INIT_CONCURRENCY", "2")))
     max_concurrency: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MAX_CONCURRENCY", "8")))
     rate_window_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_RATE_WINDOW", "10.0")))
     max_requests_per_window: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MAX_REQS_WINDOW", "24")))
     window_rollover_tokens: int = field(default_factory=lambda: int(os.environ.get("AEGIS_ROLLOVER_TOKENS", "100000")))
-    max_slots: int = 8
-    max_slot_length: int = 28
+    max_slots: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MAX_SLOTS", "8")))
+    max_slot_length: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MAX_SLOT_LENGTH", "28")))
     allowed_roots: tuple[str, ...] = field(default_factory=_default_allowed_roots)
     providers: dict[str, dict[str, Any]] = field(default_factory=default_providers)
-    version: str = "1.2.0-rc1"
+    version: str = "1.2.0-rc2"
+
+    def to_public_spec(self) -> dict[str, Any]:
+        """Sanitized normalized config contract exposed to external Agents (/gw/config)."""
+        return {
+            "schema": "aegis.config.v1",
+            "version": self.version,
+            "profile": self.profile,
+            "available_profiles": list(PROFILE_PRESETS.keys()),
+            "default_provider": self.default_provider,
+            "cf_relay_enabled": self.cf_relay_enabled,
+            "open_cmd_mode": self.open_cmd_mode,
+            "byok_only": self.byok_only,
+            "sse_pace_ms": self.sse_pace_ms,
+            "lifespan": {
+                "ticket_ttl_seconds": self.ticket_ttl_seconds,
+                "initial_concurrency": self.initial_concurrency,
+                "max_concurrency": self.max_concurrency,
+                "rate_window_seconds": self.rate_window_seconds,
+                "max_requests_per_window": self.max_requests_per_window,
+            },
+            "cmd_frame": {
+                "max_slots": self.max_slots,
+                "max_slot_length": self.max_slot_length,
+                "shell": False,
+            },
+            "memory_gc": {
+                "gc_interval_seconds": self.gc_interval_seconds,
+                "cache_ttl_seconds": self.cache_ttl_seconds,
+                "cache_grace_seconds": self.cache_grace_seconds,
+            },
+            "rules_dir_configured": bool(self.rules_dir),
+            "agent_entry_endpoints": {
+                "config": "GET /gw/config",
+                "bootstrap": "GET /gw/bootstrap",
+                "feel": "GET /gw/feel",
+                "rules_catalog": "GET /gw/rules/catalog",
+                "rules_request": "POST /gw/rules/request",
+                "cmd_prepare": "POST /gw/cmd/prepare",
+                "cmd_send": "POST /gw/cmd/send",
+                "chat": "POST /v1/chat/completions",
+                "ui": "GET /ui",
+            },
+            "cli_commands": {
+                "show": "python3 -m aegis_fastapi.config show",
+                "init": "python3 -m aegis_fastapi.config init --profile local",
+                "set": "python3 -m aegis_fastapi.config set profile=sandbox open_cmd_mode=true",
+            },
+        }
 
     @classmethod
     def from_config(cls, config_path: str | None = None) -> "GatewaySettings":
         raw = load_json_config(config_path)
+        profile = _resolve_profile(raw)
+        preset = PROFILE_PRESETS[profile]
+
         provs = default_providers()
         if isinstance(raw.get("providers"), dict):
             for name, pcfg in raw["providers"].items():
@@ -143,24 +269,166 @@ class GatewaySettings:
                     merged = dict(provs.get(name, {}))
                     merged.update(pcfg)
                     provs[name] = merged
+
         roots = _default_allowed_roots()
-        if isinstance(raw.get("allowed_roots"), list) and raw["allowed_roots"]:
+        if not os.environ.get("AEGIS_ALLOWED_ROOTS", "").strip() and isinstance(raw.get("allowed_roots"), list) and raw["allowed_roots"]:
             roots = tuple(os.path.realpath(os.path.expanduser(str(p))) for p in raw["allowed_roots"])
+
+        cf_env = os.environ.get("AEGIS_CF_TRANS_ENABLED") or os.environ.get("AEGIS_CF_RELAY_ENABLED")
+        cf_default = bool(raw.get("cf_trans_enabled", raw.get("cf_relay_enabled", False)))
+        cf_enabled = _parse_bool(cf_env, cf_default) if cf_env is not None else cf_default
+
         return cls(
-            host=str(raw.get("host") or os.environ.get("AEGIS_HOST", "127.0.0.1")),
-            port=int(raw.get("port") or os.environ.get("AEGIS_PORT", "8778")),
-            default_provider=str(raw.get("default_provider") or os.environ.get("AEGIS_DEFAULT_PROVIDER", "ds_official")),
-            cf_relay_enabled=bool(raw.get("cf_trans_enabled", raw.get("cf_relay_enabled", False))),
+            profile=profile,
+            host=str(_resolve_val("AEGIS_HOST", raw, "host", "127.0.0.1")),
+            port=int(_resolve_val("AEGIS_PORT", raw, "port", 8778)),
+            default_provider=str(_resolve_val("AEGIS_DEFAULT_PROVIDER", raw, "default_provider", "ds_official")),
+            cf_relay_enabled=cf_enabled,
             cf_relay_base_url=str(
-                raw.get("cf_trans_base_url")
-                or raw.get("cf_relay_base_url")
-                or os.environ.get("AEGIS_CF_TRANS_URL")
+                os.environ.get("AEGIS_CF_TRANS_URL")
                 or os.environ.get("AEGIS_CF_RELAY_URL")
+                or raw.get("cf_trans_base_url")
+                or raw.get("cf_relay_base_url")
                 or ""
             ).strip(),
-            initial_concurrency=int(raw.get("initial_concurrency") or os.environ.get("AEGIS_INIT_CONCURRENCY", "2")),
-            max_concurrency=int(raw.get("max_concurrency") or os.environ.get("AEGIS_MAX_CONCURRENCY", "8")),
-            window_rollover_tokens=int(raw.get("window_rollover_tokens") or os.environ.get("AEGIS_ROLLOVER_TOKENS", "100000")),
+            open_cmd_mode=_parse_bool(_resolve_val("AEGIS_CMD_OPEN_MODE", raw, "open_cmd_mode", preset["open_cmd_mode"]), preset["open_cmd_mode"]),
+            byok_only=_parse_bool(_resolve_val("AEGIS_BYOK_ONLY", raw, "byok_only", preset["byok_only"]), preset["byok_only"]),
+            sse_pace_ms=float(_resolve_val("AEGIS_SSE_PACE_MS", raw, "sse_pace_ms", preset["sse_pace_ms"])),
+            gc_interval_seconds=float(_resolve_val("AEGIS_GC_INTERVAL", raw, "gc_interval_seconds", 300.0)),
+            cache_ttl_seconds=float(_resolve_val("AEGIS_CACHE_TTL", raw, "cache_ttl_seconds", 3600.0)),
+            cache_grace_seconds=float(_resolve_val("AEGIS_CACHE_GRACE", raw, "cache_grace_seconds", 1800.0)),
+            rules_dir=str(_resolve_val("AEGIS_RULES_DIR", raw, "rules_dir", "")).strip(),
+            ticket_ttl_seconds=float(_resolve_val("AEGIS_TICKET_TTL", raw, "ticket_ttl_seconds", 30.0)),
+            initial_concurrency=int(_resolve_val("AEGIS_INIT_CONCURRENCY", raw, "initial_concurrency", preset["initial_concurrency"])),
+            max_concurrency=int(_resolve_val("AEGIS_MAX_CONCURRENCY", raw, "max_concurrency", preset["max_concurrency"])),
+            rate_window_seconds=float(_resolve_val("AEGIS_RATE_WINDOW", raw, "rate_window_seconds", preset["rate_window_seconds"])),
+            max_requests_per_window=int(_resolve_val("AEGIS_MAX_REQS_WINDOW", raw, "max_requests_per_window", preset["max_requests_per_window"])),
+            window_rollover_tokens=int(_resolve_val("AEGIS_ROLLOVER_TOKENS", raw, "window_rollover_tokens", 100000)),
+            max_slots=int(_resolve_val("AEGIS_MAX_SLOTS", raw, "max_slots", 8)),
+            max_slot_length=int(_resolve_val("AEGIS_MAX_SLOT_LENGTH", raw, "max_slot_length", preset["max_slot_length"])),
             allowed_roots=roots,
             providers=provs,
         )
+
+
+_MUTABLE_TYPES: dict[str, type] = {
+    "profile": str,
+    "host": str,
+    "port": int,
+    "default_provider": str,
+    "cf_relay_enabled": bool,
+    "cf_relay_base_url": str,
+    "open_cmd_mode": bool,
+    "byok_only": bool,
+    "sse_pace_ms": float,
+    "gc_interval_seconds": float,
+    "cache_ttl_seconds": float,
+    "cache_grace_seconds": float,
+    "rules_dir": str,
+    "ticket_ttl_seconds": float,
+    "initial_concurrency": int,
+    "max_concurrency": int,
+    "rate_window_seconds": float,
+    "max_requests_per_window": int,
+    "window_rollover_tokens": int,
+    "max_slots": int,
+    "max_slot_length": int,
+}
+
+
+def _coerce_cli_value(key: str, raw_val: str) -> Any:
+    if key not in _MUTABLE_TYPES:
+        raise ValueError(f"Unsupported config key '{key}'. Allowed: {sorted(_MUTABLE_TYPES.keys())}")
+    t = _MUTABLE_TYPES[key]
+    if t is bool:
+        return _parse_bool(raw_val, False)
+    if t is int:
+        return int(raw_val)
+    if t is float:
+        return float(raw_val)
+    if key == "profile" and raw_val.strip().lower() not in PROFILE_PRESETS:
+        raise ValueError(f"Invalid profile '{raw_val}'. Choose from: {list(PROFILE_PRESETS.keys())}")
+    return raw_val.strip()
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python3 -m aegis_fastapi.config", description="Unified Aegis Gateway Config CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_show = sub.add_parser("show", help="Print normalized effective config (JSON, zero secrets)")
+    p_show.add_argument("--path", default=None, help="Optional config JSON path")
+
+    p_init = sub.add_parser("init", help="Initialize or inherit aegis.config.json cleanly")
+    p_init.add_argument("--profile", default="local", choices=list(PROFILE_PRESETS.keys()))
+    p_init.add_argument("--path", default="aegis.config.json")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing profile fields")
+
+    p_set = sub.add_parser("set", help="Safely patch key=value pairs in aegis.config.json")
+    p_set.add_argument("pairs", nargs="+", help="key=value pairs (e.g. profile=sandbox open_cmd_mode=true)")
+    p_set.add_argument("--path", default="aegis.config.json")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "show":
+        cfg = GatewaySettings.from_config(args.path)
+        _, key_src = inherit_deepseek_api_key()
+        out = cfg.to_public_spec()
+        out["inherited_key_source"] = key_src
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "init":
+        target = os.path.abspath(args.path)
+        existing = load_json_config(target) if os.path.isfile(target) else {}
+        preset = PROFILE_PRESETS[args.profile]
+        merged: dict[str, Any] = {
+            "profile": args.profile,
+            "host": existing.get("host", "127.0.0.1"),
+            "port": existing.get("port", 8778),
+            "default_provider": existing.get("default_provider", "ds_official"),
+            "cf_relay_enabled": existing.get("cf_relay_enabled", False),
+            **preset,
+        }
+        if existing and not args.force:
+            # Preserve existing user overrides (inherit seamlessly)
+            for k, v in existing.items():
+                if k != "profile":
+                    merged[k] = v
+            merged["profile"] = args.profile
+        with open(target, "w", encoding="utf-8") as f:
+            json.dump(merged, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        _, key_src = inherit_deepseek_api_key()
+        print(json.dumps({
+            "ok": True,
+            "action": "init",
+            "path": target,
+            "profile": args.profile,
+            "inherited_existing": bool(existing),
+            "inherited_key_source": key_src,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "set":
+        target = os.path.abspath(args.path)
+        data = load_json_config(target) if os.path.isfile(target) else {"profile": "local"}
+        updated = {}
+        for pair in args.pairs:
+            if "=" not in pair:
+                raise SystemExit(f"Invalid pair '{pair}'; expected key=value")
+            k, v = pair.split("=", 1)
+            k = k.strip()
+            coerced = _coerce_cli_value(k, v)
+            data[k] = coerced
+            updated[k] = coerced
+        with open(target, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        print(json.dumps({"ok": True, "action": "set", "path": target, "updated": updated}, ensure_ascii=False, indent=2))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

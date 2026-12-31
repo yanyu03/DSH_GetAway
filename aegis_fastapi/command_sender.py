@@ -35,6 +35,20 @@ _IP_WRITE_TOKENS = frozenset({"add", "del", "delete", "set", "change", "replace"
 _SYSTEMCTL_RO_VERBS = frozenset({"status", "is-active", "is-enabled", "list-units", "list-unit-files"})
 _WARP_RO_VERBS = frozenset({"status", "settings", "account", "--version", "-V"})
 
+# Hard high-risk blocklist enforced in AEGIS_CMD_OPEN_MODE (non-destructive open sandbox)
+HIGH_RISK_BLOCKED_HEADS: frozenset[str] = frozenset(
+    {
+        "rm", "rmdir", "shred", "unlink", "dd", "mkfs", "fdisk", "parted",
+        "mount", "umount", "shutdown", "reboot", "halt", "poweroff", "init",
+        "kill", "killall", "pkill", "sudo", "su", "doas", "chmod", "chown",
+        "chgrp", "chattr", "mv", "ln", "tee", "passwd", "useradd", "userdel",
+        "usermod", "iptables", "ip6tables", "ufw", "nft", "crontab",
+        "sh", "bash", "zsh", "dash", "csh", "tcsh", "fish", "ksh",
+        "apt", "apt-get", "dpkg", "yum", "dnf", "pacman", "snap",
+        "nc", "ncat", "socat", "ssh", "scp", "sftp", "rsync", "wget",
+    }
+)
+
 
 class LocalCommandSenderService:
     """Two-stage ticketed command executor with zero raw-command bypass."""
@@ -63,27 +77,40 @@ class LocalCommandSenderService:
         tokens: list[str],
     ) -> list[str]:
         head, args = tokens[0], tokens[1:]
-        if head not in ALLOWED_READONLY_HEADS:
-            raise GatewayPolicyError(403, "CMD_NOT_WHITELISTED", f"Command head '{head}' is not whitelisted.")
-        if head in ("python3", "python", "node") and any(a in ("-c", "-e", "--eval") for a in args):
-            raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", f"Inline eval flags forbidden for {head}.")
-        if head == "pmset" and (not args or args[0] != "-g"):
+        base_head = os.path.basename(head)
+        open_mode = bool(getattr(self.settings, "open_cmd_mode", False))
+
+        if open_mode:
+            if base_head in HIGH_RISK_BLOCKED_HEADS:
+                raise GatewayPolicyError(
+                    403,
+                    "HIGH_RISK_CMD_BLOCKED",
+                    f"High-risk command '{base_head}' is hard-blocked by safety boundary.",
+                    extra={"blocked_binary": base_head},
+                )
+        else:
+            if head not in ALLOWED_READONLY_HEADS:
+                raise GatewayPolicyError(403, "CMD_NOT_WHITELISTED", f"Command head '{head}' is not whitelisted.")
+            if head in ("python3", "python", "node") and any(a in ("-c", "-e", "--eval") for a in args):
+                raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", f"Inline eval flags forbidden for {head}.")
+
+        if base_head == "pmset" and (not args or args[0] != "-g"):
             raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only 'pmset -g' is permitted.")
-        if head == "sysctl" and any(a == "-w" or "=" in a for a in args):
+        if base_head == "sysctl" and any(a == "-w" or "=" in a for a in args):
             raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Write flags forbidden for sysctl.")
-        if head == "ip" and any(a.lower() in _IP_WRITE_TOKENS for a in args):
+        if base_head == "ip" and any(a.lower() in _IP_WRITE_TOKENS for a in args):
             raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Mutating ip subcommands forbidden.")
-        if head == "wg" and (not args or args[0] != "show"):
+        if base_head == "wg" and (not args or args[0] != "show"):
             raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only 'wg show' is permitted (no private keys).")
-        if head == "warp-cli":
+        if base_head == "warp-cli":
             non_flag = [a for a in args if not a.startswith("-")]
             if not args or (non_flag and non_flag[0] not in _WARP_RO_VERBS) or (not non_flag and args[0] not in _WARP_RO_VERBS):
                 raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only warp-cli status/settings/account permitted.")
-        if head == "systemctl":
+        if base_head == "systemctl":
             non_flag = [a for a in args if not a.startswith("-")]
             if not non_flag or non_flag[0] not in _SYSTEMCTL_RO_VERBS:
                 raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Only read-only systemctl status/is-active/list-units permitted.")
-        if head == "curl":
+        if base_head == "curl":
             urls = [a for a in args if not a.startswith("-") and "." in a]
             if not urls or not all(u.endswith("/cdn-cgi/trace") for u in urls):
                 raise GatewayPolicyError(400, "SYNTAX_READONLY_FLAG_BLOCKED", "Read-only curl is restricted to */cdn-cgi/trace endpoints.")
@@ -92,7 +119,8 @@ class LocalCommandSenderService:
 
         exe = self._resolve_executable(head)
         if not exe:
-            raise GatewayPolicyError(400, "CMD_NOT_FOUND", f"Executable '{head}' not found on host.")
+            status = 404 if open_mode else 400
+            raise GatewayPolicyError(status, "CMD_NOT_FOUND", f"Executable '{head}' not found on host.", extra={"missing_binary": head})
         return [exe] + [os.path.expanduser(a) if a.startswith("~/") else a for a in args]
 
     @require_readonly_default

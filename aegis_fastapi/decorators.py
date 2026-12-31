@@ -148,13 +148,27 @@ def enforce_atomic_frame(func: Callable[..., Any]) -> Callable[..., Any]:
             if seen_null:
                 raise GatewayPolicyError(400, "SLOT_GAP_INVALID", f"Non-contiguous slot {slot_key} after NULL.", extra=hint_extra)
             if _FORBIDDEN_SHELL_META.search(val):
-                raise GatewayPolicyError(400, "SYNTAX_FORBIDDEN_META", f"Forbidden shell metacharacter in {slot_key}.", extra=hint_extra)
+                bad_chars = sorted(set(_FORBIDDEN_SHELL_META.findall(val)))
+                meta_extra = {
+                    **hint_extra,
+                    "offending_slot": slot_key,
+                    "offending_chars": [repr(c) for c in bad_chars],
+                    "allowed_note": "ONLY | ; & > < $ ` \\r \\n are blocked; quotes, parens, colons, commas, brackets are allowed.",
+                }
+                raise GatewayPolicyError(400, "SYNTAX_FORBIDDEN_META", f"Forbidden shell metacharacter in {slot_key}.", extra=meta_extra)
 
             is_path = _is_path_token(val)
-            if idx >= 2 and not is_path and any(ch in val for ch in (" ", "\t", "\n", "\r")):
-                raise GatewayPolicyError(400, "SLOT_WHITESPACE_FORBIDDEN", f"Whitespace forbidden in non-path {slot_key}.", extra=hint_extra)
+            open_mode = bool(getattr(settings, "open_cmd_mode", False))
+            if idx >= 2 and not is_path and not open_mode and any(ch in val for ch in (" ", "\t", "\n", "\r")):
+                raise GatewayPolicyError(400, "SLOT_WHITESPACE_FORBIDDEN", f"Whitespace forbidden in non-path {slot_key}.", extra={**hint_extra, "offending_slot": slot_key})
             if not is_path and len(val) > settings.max_slot_length:
-                raise GatewayPolicyError(400, "SLOT_TOO_LONG", f"{slot_key} exceeds {settings.max_slot_length} chars.", extra=hint_extra)
+                status = 413 if open_mode else 400
+                raise GatewayPolicyError(
+                    status,
+                    "SLOT_TOO_LONG",
+                    f"{slot_key} exceeds {settings.max_slot_length} chars.",
+                    extra={**hint_extra, "offending_slot": slot_key, "got_len": len(val), "max_len": settings.max_slot_length},
+                )
             if is_path and not _is_path_allowed(val, settings.allowed_roots):
                 raise GatewayPolicyError(403, "PATH_OUT_OF_SCOPE", f"Path in {slot_key} is outside allowed roots.")
             tokens.append(val)

@@ -129,6 +129,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="val" id="kpiCache">0 条</div>
       <div class="meta" id="kpiCacheMeta">0 KB / 12 MB · 零磁盘磨损</div>
     </div>
+    <div class="card">
+      <div class="label">按需规则下放 / 模型不适信号</div>
+      <div class="val" id="kpiRules">0 次</div>
+      <div class="meta" id="kpiRulesMeta">规则包: 0 · 不适上报: 0 · 模式: --</div>
+    </div>
   </div>
 
   <div class="section">
@@ -203,7 +208,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       $("statusDot").className = h.status === "ok" ? "dot" : "dot err";
       $("verBadge").textContent = "v" + (h.version || "1.1");
       const rf = h.runtime_feel || {};
-      $("hostSub").textContent = `${rf.system || "?"} ${rf.release || ""} (${rf.machine || ""}) · 默认供应商: ${h.default_provider || "-"} · CF_Trans: ${h.cf_relay_enabled ? "ON" : "OFF"}`;
+      const prof = (h.profile || "local").toUpperCase();
+      const cmdMode = h.open_cmd_mode ? "OPEN-NONDESTRUCTIVE" : "STRICT-RO";
+      $("hostSub").textContent = `[${prof} · ${cmdMode}] ${rf.system || "?"} ${rf.release || ""} (${rf.machine || ""}) · 默认供应商: ${h.default_provider || "-"} · CF_Trans: ${h.cf_relay_enabled ? "ON" : "OFF"}`;
+
+      const rd = h.rules_dispatch || {};
+      $("kpiRules").textContent = `${rd.requests_total ?? 0} 次`;
+      const lastDisc = (rd.recent_discomforts && rd.recent_discomforts.length) ? rd.recent_discomforts[rd.recent_discomforts.length - 1].discomfort : "无";
+      $("kpiRulesMeta").textContent = `规则包: ${rd.packs_dispatched ?? 0} · 不适: ${rd.discomfort_reports ?? 0} · 最近: ${String(lastDisc).slice(0, 26)}`;
 
       const gc = h.gc || {};
       const hr = h.host_resources || {};

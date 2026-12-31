@@ -300,6 +300,112 @@ def test_multi_tenant_unique_tokens_isolation_and_byok_enforcement(monkeypatch):
     ).status_code == 200
 
 
+def test_rules_catalog_and_on_demand_request(monkeypatch):
+    monkeypatch.setenv("AEGIS_CMD_OPEN_MODE", "true")
+    client = TestClient(create_gateway_app())
+
+    cat = client.get("/gw/rules/catalog")
+    assert cat.status_code == 200
+    cdata = cat.json()
+    assert cdata["open_cmd_mode"] is True
+    assert any(p["id"] == "core.http_signals" for p in cdata["packs"])
+
+    req = client.post(
+        "/gw/rules/request",
+        json={
+            "session_id": "s-rules",
+            "packs": ["core.http_signals", "cmd.open_nondestructive"],
+            "discomfort": "需要知道允许哪些开放命令",
+        },
+    )
+    assert req.status_code == 200
+    rdata = req.json()
+    assert rdata["dispatched_count"] == 2
+    assert rdata["live_headers"]["os_system"]
+
+    h = client.get("/health").json()
+    assert h["open_cmd_mode"] is True
+    assert h["rules_dispatch"]["requests_total"] == 1
+    assert h["rules_dispatch"]["discomfort_reports"] == 1
+
+
+def test_open_nondestructive_cmd_mode_and_http_pinpoint(monkeypatch):
+    monkeypatch.setenv("AEGIS_CMD_OPEN_MODE", "true")
+    client = TestClient(create_gateway_app())
+    feel = client.get("/gw/feel").json()
+    host = feel["host"]
+    shell = feel["shell"]["kind"]
+
+    def make_frame(*args: str) -> dict:
+        f = {"os_system": host["system"], "os_version": host["release"], "terminal": shell}
+        for i in range(1, 9):
+            f[f"slot_{i}"] = args[i - 1] if i - 1 < len(args) else "NULL"
+        return f
+
+    # 1. Non-whitelisted safe tool (e.g. date / echo) works in open mode
+    r_ok = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("date", "+%Y")})
+    assert r_ok.status_code == 200
+    tk = r_ok.json()["ticket"]
+    r_exec = client.post("/gw/cmd/send", headers={"X-GW-Ticket": tk}, json={})
+    assert r_exec.status_code == 200
+    assert r_exec.json()["ok"] is True
+
+    # 2. High-risk command (rm) is hard-blocked with 403 + penalty
+    r_rm = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("rm", "-rf", "/tmp/x")})
+    assert r_rm.status_code == 403
+    assert r_rm.json()["code"] == "HIGH_RISK_CMD_BLOCKED"
+    assert r_rm.json()["penalty_applied"] is True
+
+    # 3. Missing binary returns canonical 404
+    r_404 = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("nonexistent_bin_xyz_999")})
+    assert r_404.status_code == 404
+    assert r_404.json()["code"] == "CMD_NOT_FOUND"
+
+    # 4. Forbidden shell metachar returns 400 with exact offending_chars pinpoint
+    r_meta = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("echo", "a;b")})
+    assert r_meta.status_code == 400
+    assert r_meta.json()["offending_slot"] == "slot_2"
+    assert "';'" in r_meta.json()["offending_chars"]
+
+
+def test_unified_profile_config_and_external_rules_dir(monkeypatch, tmp_path):
+    # Drop an external JSON rule card into AEGIS_RULES_DIR (zero Python hardcoding)
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    (rules_dir / "custom.json").write_text(
+        '{"id": "custom.demo", "title": "External Demo Card", "approx_tokens": 42, "keywords": ["demo"], "card": {"rule_1": "loaded from disk"}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AEGIS_PROFILE", "sandbox")
+    monkeypatch.setenv("AEGIS_RULES_DIR", str(rules_dir))
+    client = TestClient(create_gateway_app())
+
+    cfg_resp = client.get("/gw/config")
+    assert cfg_resp.status_code == 200
+    spec = cfg_resp.json()
+    assert spec["schema"] == "aegis.config.v1"
+    assert spec["profile"] == "sandbox"
+    assert spec["open_cmd_mode"] is True
+    assert spec["cmd_frame"]["max_slot_length"] == 64
+    assert spec["rules_dir_configured"] is True
+
+    req = client.post("/gw/rules/request", json={"packs": ["custom.demo"]})
+    assert req.status_code == 200
+    assert req.json()["cards"][0]["rules"]["rule_1"] == "loaded from disk"
+
+    # Switch to cloud profile -> byok_only=True, open_cmd_mode=False
+    monkeypatch.setenv("AEGIS_PROFILE", "cloud")
+    monkeypatch.delenv("AEGIS_CMD_OPEN_MODE", raising=False)
+    cloud_client = TestClient(create_gateway_app())
+    cspec = cloud_client.get("/gw/config").json()
+    assert cspec["profile"] == "cloud"
+    assert cspec["byok_only"] is True
+    assert cspec["open_cmd_mode"] is False
+    assert cspec["lifespan"]["max_requests_per_window"] == 10
+
+
+
+
 
 
 

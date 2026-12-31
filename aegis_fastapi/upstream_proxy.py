@@ -124,13 +124,14 @@ class UpstreamProxyService:
         self.settings = settings
         self._lock = threading.Lock()
         self._records: list[dict[str, Any]] = []
+        self._inflight: dict[str, dict[str, Any]] = {}
         self._cache = BoundedTTLCache(
-            ttl_seconds=float(os.environ.get("AEGIS_CACHE_TTL", "3600")),
-            grace_seconds=float(os.environ.get("AEGIS_CACHE_GRACE", "1800")),
+            ttl_seconds=float(settings.cache_ttl_seconds),
+            grace_seconds=float(settings.cache_grace_seconds),
             max_entries=int(os.environ.get("AEGIS_CACHE_MAX_ENTRIES", "256")),
             max_bytes=int(float(os.environ.get("AEGIS_CACHE_MAX_MB", "12")) * 1024 * 1024),
         )
-        self._sse_pace_ms = float(os.environ.get("AEGIS_SSE_PACE_MS", "0"))
+        self._sse_pace_ms = float(settings.sse_pace_ms)
         self._http_client = (
             _httpx.Client(
                 http2=_HTTP2_AVAILABLE,
@@ -324,13 +325,20 @@ class UpstreamProxyService:
         msg = ((data.get("choices") or [{}])[0]).get("message") or {}
         think_chars = len(msg.get("reasoning_content") or "")
 
+        elapsed_s = round(wall_ms / 1000.0, 2)
+        tps = round(ot / elapsed_s, 1) if elapsed_s > 0 and ot > 0 else 0.0
         rec = {
             "ts": round(time.time(), 2),
+            "tenant": tenant_id,
             "provider": prov_name,
             "model": target_model,
             "via_cf": used_cf,
             "key_source": key_src,
+            "stream": False,
+            "status": "done",
             "wall_ms": wall_ms,
+            "elapsed_s": elapsed_s,
+            "tps": tps,
             "prompt_tokens": pt,
             "cached_tokens": ct,
             "cache_hit_pct": hit_pct,
@@ -369,6 +377,8 @@ class UpstreamProxyService:
         fwd_body = dict(body)
         fwd_body["model"] = target_model
         fwd_body["stream"] = True
+        if "stream_options" not in fwd_body:
+            fwd_body["stream_options"] = {"include_usage": True}
         if "thinking" not in fwd_body and isinstance(pcfg.get("default_thinking"), dict):
             fwd_body["thinking"] = dict(pcfg["default_thinking"])
         if "reasoning_effort" not in fwd_body and pcfg.get("default_reasoning_effort"):
@@ -382,12 +392,47 @@ class UpstreamProxyService:
         }
         payload_bytes = json.dumps(fwd_body, ensure_ascii=False).encode("utf-8")
 
+        def _extract_usage_from_line(raw_line: bytes) -> tuple[int, int, int]:
+            s = raw_line.strip()
+            if not s.startswith(b"data:") or b'"usage"' not in s:
+                return 0, 0, 0
+            body_bytes = s[5:].strip()
+            if not body_bytes or body_bytes == b"[DONE]":
+                return 0, 0, 0
+            try:
+                obj = json.loads(body_bytes.decode("utf-8", errors="ignore"))
+                u = obj.get("usage") or {}
+                if not u:
+                    return 0, 0, 0
+                p = int(u.get("prompt_tokens") or 0)
+                c = int(u.get("prompt_cache_hit_tokens") or (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                o = int(u.get("completion_tokens") or 0)
+                return p, c, o
+            except Exception:
+                return 0, 0, 0
+
         async def _agen():
             t0 = time.perf_counter()
+            req_id = f"req_{int(time.time() * 1000)}_{id(fwd_body) & 0xffff:x}"
             pt = ct = ot = 0
             pace_s = max(0.0, self._sse_pace_ms / 1000.0)
             last_emit = 0.0
             succeeded = False
+            with self._lock:
+                self._inflight[req_id] = {
+                    "ts": round(time.time(), 2),
+                    "tenant": tenant_id,
+                    "provider": prov_name,
+                    "model": target_model,
+                    "stream": True,
+                    "status": "in_flight",
+                    "prompt_tokens": 0,
+                    "cached_tokens": 0,
+                    "cache_hit_pct": 0.0,
+                    "completion_tokens": 0,
+                    "elapsed_s": 0.0,
+                    "tps": 0.0,
+                }
             try:
                 aclient = self._get_async_client()
                 if aclient is not None:
@@ -399,47 +444,26 @@ class UpstreamProxyService:
                                 if chunk:
                                     yield chunk
                                     if b'"usage"' in chunk or tail_buf:
-                                        tail_buf = (tail_buf + chunk)[-2048:]
+                                        tail_buf = (tail_buf + chunk)[-4096:]
                             if tail_buf:
                                 for raw_ln in tail_buf.splitlines():
-                                    if raw_ln.startswith(b"data: ") and b'"usage"' in raw_ln:
-                                        try:
-                                            obj = json.loads(raw_ln[6:].decode("utf-8", errors="ignore"))
-                                            u = obj.get("usage") or {}
-                                            if u:
-                                                pt = int(u.get("prompt_tokens") or pt)
-                                                ct = int(
-                                                    u.get("prompt_cache_hit_tokens")
-                                                    or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
-                                                    or ct
-                                                )
-                                                ot = int(u.get("completion_tokens") or ot)
-                                        except Exception:
-                                            pass
+                                    p, c, o = _extract_usage_from_line(raw_ln)
+                                    if p or c or o:
+                                        pt, ct, ot = p or pt, c or ct, o or ot
                         else:
                             async for line in resp.aiter_lines():
-                                if line.startswith("data: ") and "[DONE]" not in line:
+                                if line.startswith("data:") and "[DONE]" not in line:
                                     now_p = time.perf_counter()
                                     if last_emit > 0.0:
                                         gap = now_p - last_emit
                                         if gap < pace_s:
                                             await asyncio.sleep(pace_s - gap)
                                     last_emit = time.perf_counter()
-                                yield (line + "\n").encode("utf-8")
-                                if line.startswith("data: ") and '"usage"' in line:
-                                    try:
-                                        obj = json.loads(line[6:])
-                                        u = obj.get("usage") or {}
-                                        if u:
-                                            pt = int(u.get("prompt_tokens") or pt)
-                                            ct = int(
-                                                u.get("prompt_cache_hit_tokens")
-                                                or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
-                                                or ct
-                                            )
-                                            ot = int(u.get("completion_tokens") or ot)
-                                    except Exception:
-                                        pass
+                                raw_b = (line + "\n").encode("utf-8")
+                                yield raw_b
+                                p, c, o = _extract_usage_from_line(raw_b)
+                                if p or c or o:
+                                    pt, ct, ot = p or pt, c or ct, o or ot
                 else:
                     req = urllib.request.Request(endpoint, data=payload_bytes, headers=hdrs, method="POST")
                     with urllib.request.urlopen(req, timeout=120) as resp:
@@ -448,6 +472,9 @@ class UpstreamProxyService:
                             if not raw_line:
                                 break
                             yield raw_line
+                            p, c, o = _extract_usage_from_line(raw_line)
+                            if p or c or o:
+                                pt, ct, ot = p or pt, c or ct, o or ot
                 succeeded = True
             finally:
                 if on_done is not None:
@@ -456,8 +483,11 @@ class UpstreamProxyService:
                     except Exception:
                         pass
                 wall_ms = round((time.perf_counter() - t0) * 1000, 1)
+                elapsed_s = round(wall_ms / 1000.0, 2)
+                tps = round(ot / elapsed_s, 1) if elapsed_s > 0 and ot > 0 else 0.0
                 hit_pct = round(100.0 * ct / pt, 1) if pt > 0 else 0.0
                 with self._lock:
+                    self._inflight.pop(req_id, None)
                     self._records.append({
                         "ts": round(time.time(), 2),
                         "tenant": tenant_id,
@@ -466,7 +496,10 @@ class UpstreamProxyService:
                         "via_cf": used_cf,
                         "key_source": key_src,
                         "wall_ms": wall_ms,
+                        "elapsed_s": elapsed_s,
+                        "tps": tps,
                         "stream": True,
+                        "status": "done" if succeeded else "error",
                         "prompt_tokens": pt,
                         "cached_tokens": ct,
                         "cache_hit_pct": hit_pct,
@@ -495,14 +528,23 @@ class UpstreamProxyService:
                 pass
 
     def telemetry_summary(self) -> dict[str, Any]:
+        now = time.time()
         with self._lock:
             recs = list(self._records)
+            live = []
+            for item in self._inflight.values():
+                row = dict(item)
+                row["elapsed_s"] = round(max(0.0, now - float(row.get("ts") or now)), 1)
+                live.append(row)
         tot_pt = sum(r["prompt_tokens"] for r in recs)
         tot_ct = sum(r["cached_tokens"] for r in recs)
         tot_ot = sum(r["completion_tokens"] for r in recs)
+        # In-flight first, then newest completed first
+        combined_recent = live + list(reversed(recs[-15:]))
         return {
             "ok": True,
             "requests": len(recs),
+            "in_flight": len(live),
             "prompt_tokens": tot_pt,
             "cached_tokens": tot_ct,
             "cache_hit_pct": round(100.0 * tot_ct / tot_pt, 1) if tot_pt else 0.0,
@@ -510,7 +552,7 @@ class UpstreamProxyService:
             "sse_pace_ms": self._sse_pace_ms,
             "http2_upstream": _HTTP2_AVAILABLE,
             "temp_cache": self._cache.snapshot(),
-            "recent": recs[-10:],
+            "recent": combined_recent[:15],
         }
 
 

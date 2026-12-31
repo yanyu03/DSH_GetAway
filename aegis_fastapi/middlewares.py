@@ -288,7 +288,8 @@ class ApiTokenAuthMiddleware:
 
     async def __call__(self, scope, receive, send):
         auth_enabled = bool(self._admin_token or self._tenant_map)
-        if scope.get("type") != "http" or not auth_enabled or scope.get("path") in ("/health", "/ui", "/"):
+        path = scope.get("path") or ""
+        if scope.get("type") != "http" or not auth_enabled or path in ("/health", "/ui", "/") or path.startswith("/ui/assets/"):
             if scope.get("type") == "http":
                 scope.setdefault("state", {}).setdefault("tenant_id", "local")
             await self.app(scope, receive, send)

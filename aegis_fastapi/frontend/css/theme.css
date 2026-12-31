@@ -1,0 +1,126 @@
+:root {
+  --aegis-bg: #0b1120;
+  --aegis-surface: #131c31;
+  --aegis-surface-alt: #18233c;
+  --aegis-border: #263452;
+  --aegis-text: #f1f5f9;
+  --aegis-muted: #94a3b8;
+  --aegis-accent: #38bdf8;
+  --aegis-radius: 12px;
+}
+
+body.aegis-dark {
+  background-color: var(--aegis-bg);
+  color: var(--aegis-text);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+.aegis-dark .card {
+  background-color: var(--aegis-surface);
+  border: 1px solid var(--aegis-border);
+  border-radius: var(--aegis-radius);
+  color: var(--aegis-text);
+  box-shadow: 0 4px 16px rgba(2, 6, 23, 0.28);
+}
+
+.aegis-dark .card-header {
+  background-color: var(--aegis-surface-alt);
+  border-bottom: 1px solid var(--aegis-border);
+  border-top-left-radius: var(--aegis-radius);
+  border-top-right-radius: var(--aegis-radius);
+  padding: 0.75rem 1rem;
+}
+
+.aegis-dark .table {
+  --bs-table-bg: transparent;
+  --bs-table-color: var(--aegis-text);
+  --bs-table-border-color: var(--aegis-border);
+  --bs-table-striped-bg: rgba(148, 163, 184, 0.04);
+  margin-bottom: 0;
+}
+
+.aegis-dark .table th {
+  color: var(--aegis-muted);
+  font-weight: 600;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  padding: 0.65rem 0.85rem;
+}
+
+.aegis-dark .table td {
+  padding: 0.65rem 0.85rem;
+  vertical-align: middle;
+}
+
+.aegis-dark .form-control {
+  background-color: var(--aegis-bg);
+  border-color: var(--aegis-border);
+  color: var(--aegis-text);
+}
+
+.aegis-dark .form-control:focus {
+  background-color: var(--aegis-bg);
+  border-color: var(--aegis-accent);
+  color: var(--aegis-text);
+  box-shadow: 0 0 0 0.2rem rgba(56, 189, 248, 0.2);
+}
+
+.aegis-muted {
+  color: var(--aegis-muted);
+}
+
+.aegis-kpi-val {
+  font-size: clamp(1.35rem, 2.2vw, 1.8rem);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+
+.aegis-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0.18rem 0.5rem;
+  border-radius: 6px;
+  background-color: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 0.76rem;
+  color: var(--aegis-muted);
+  white-space: nowrap;
+}
+
+.aegis-code-box {
+  background-color: var(--aegis-bg);
+  border: 1px solid var(--aegis-border);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--aegis-accent);
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.aegis-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background-color: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+}
+
+.aegis-dot.err {
+  background-color: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+}
+
+.aegis-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.aegis-table-wide {
+  min-width: 680px;
+}
