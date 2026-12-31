@@ -28,23 +28,35 @@ from aegis_fastapi.decorators import GatewayPolicyError
 
 
 class BoundedTTLCache:
-    """Zero-disk-wear in-memory LRU cache with TTL & hard byte ceiling (safe for 2 GB VPS)."""
+    """Zero-disk-wear in-memory LRU cache with 1h TTL + 30m reactivation grace window (safe for 2 GB VPS)."""
 
-    def __init__(self, ttl_seconds: float = 3600.0, max_entries: int = 256, max_bytes: int = 12 * 1024 * 1024):
+    def __init__(
+        self,
+        ttl_seconds: float = 3600.0,
+        grace_seconds: float = 1800.0,
+        max_entries: int = 256,
+        max_bytes: int = 12 * 1024 * 1024,
+    ):
         self.ttl_seconds = float(ttl_seconds)
+        self.grace_seconds = float(grace_seconds)
         self.max_entries = int(max_entries)
         self.max_bytes = int(max_bytes)
         self._lock = threading.Lock()
-        self._store: OrderedDict[str, tuple[float, int, Any]] = OrderedDict()
+        # key -> (soft_exp, hard_exp, size_bytes, value)
+        self._store: OrderedDict[str, tuple[float, float, int, Any]] = OrderedDict()
         self._bytes = 0
         self.hits = 0
         self.misses = 0
+        self.reactivations = 0
+        self.evictions_expired = 0
 
-    def _evict_expired_locked(self, now: float) -> None:
-        expired = [k for k, (exp, _, _) in self._store.items() if exp <= now]
+    def _evict_expired_locked(self, now: float) -> int:
+        expired = [k for k, (_, hard_exp, _, _) in self._store.items() if hard_exp <= now]
         for k in expired:
-            _, sz, _ = self._store.pop(k)
+            _, _, sz, _ = self._store.pop(k)
             self._bytes -= sz
+        self.evictions_expired += len(expired)
+        return len(expired)
 
     def get(self, key: str) -> Any | None:
         now = time.time()
@@ -54,31 +66,37 @@ class BoundedTTLCache:
             if item is None:
                 self.misses += 1
                 return None
+            soft_exp, hard_exp, sz, val = item
+            # Second activation during the 30-min grace window refreshes TTL instead of evicting
+            if now >= soft_exp:
+                self.reactivations += 1
+            new_soft = now + self.ttl_seconds
+            new_hard = new_soft + self.grace_seconds
+            self._store[key] = (new_soft, new_hard, sz, val)
             self._store.move_to_end(key)
             self.hits += 1
-            return item[2]
+            return val
 
     def set(self, key: str, value: Any, size_bytes: int) -> None:
         if size_bytes <= 0 or size_bytes > self.max_bytes:
             return
         now = time.time()
-        exp = now + self.ttl_seconds
+        soft_exp = now + self.ttl_seconds
+        hard_exp = soft_exp + self.grace_seconds
         with self._lock:
             self._evict_expired_locked(now)
             if key in self._store:
-                _, old_sz, _ = self._store.pop(key)
+                _, _, old_sz, _ = self._store.pop(key)
                 self._bytes -= old_sz
             while self._store and (len(self._store) >= self.max_entries or self._bytes + size_bytes > self.max_bytes):
-                _, (_, old_sz, _) = self._store.popitem(last=False)
+                _, (_, _, old_sz, _) = self._store.popitem(last=False)
                 self._bytes -= old_sz
-            self._store[key] = (exp, size_bytes, value)
+            self._store[key] = (soft_exp, hard_exp, size_bytes, value)
             self._bytes += size_bytes
 
     def sweep(self) -> int:
         with self._lock:
-            before = len(self._store)
-            self._evict_expired_locked(time.time())
-            return before - len(self._store)
+            return self._evict_expired_locked(time.time())
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -86,12 +104,16 @@ class BoundedTTLCache:
             return {
                 "storage": "ram_only_zero_disk_wear",
                 "ttl_seconds": self.ttl_seconds,
+                "grace_seconds": self.grace_seconds,
+                "hard_evict_seconds": self.ttl_seconds + self.grace_seconds,
                 "entries": len(self._store),
                 "max_entries": self.max_entries,
                 "used_kb": round(self._bytes / 1024.0, 1),
                 "max_mb": round(self.max_bytes / (1024 * 1024), 1),
                 "hits": self.hits,
                 "misses": self.misses,
+                "reactivations": self.reactivations,
+                "evictions_expired": self.evictions_expired,
             }
 
 
@@ -104,6 +126,7 @@ class UpstreamProxyService:
         self._records: list[dict[str, Any]] = []
         self._cache = BoundedTTLCache(
             ttl_seconds=float(os.environ.get("AEGIS_CACHE_TTL", "3600")),
+            grace_seconds=float(os.environ.get("AEGIS_CACHE_GRACE", "1800")),
             max_entries=int(os.environ.get("AEGIS_CACHE_MAX_ENTRIES", "256")),
             max_bytes=int(float(os.environ.get("AEGIS_CACHE_MAX_MB", "12")) * 1024 * 1024),
         )

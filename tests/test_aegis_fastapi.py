@@ -233,6 +233,17 @@ def test_bounded_ram_ttl_cache_zero_disk_wear():
     snap = c.snapshot()
     assert snap["storage"] == "ram_only_zero_disk_wear"
     assert snap["entries"] == 2 and snap["hits"] == 2
+    assert snap["hard_evict_seconds"] == 5400.0
+
+    # Verify 2-stage 1h + 30m reactivation grace eviction
+    c2 = BoundedTTLCache(ttl_seconds=0.05, grace_seconds=0.12, max_entries=4, max_bytes=1024)
+    c2.set("sess", {"v": 1}, 64)
+    time.sleep(0.07)  # Past soft TTL, inside grace window -> reactivates!
+    assert c2.get("sess") == {"v": 1}
+    assert c2.reactivations == 1
+    time.sleep(0.20)  # Past soft TTL + grace -> hard evicted, forces reload!
+    assert c2.get("sess") is None
+    assert c2.evictions_expired >= 1
 
     # Verify /health exposes GC & resource hygiene metrics
     with _make_client() as client:

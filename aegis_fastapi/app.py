@@ -64,21 +64,35 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
+        import logging as _logging
+        _log = _logging.getLogger("uvicorn.error")
         # Tune cyclic GC thresholds to reduce stop-the-world pauses during SSE streaming
         gc.set_threshold(1200, 15, 15)
         interval_s = max(30.0, float(os.environ.get("AEGIS_GC_INTERVAL", "300")))
+        idle_hard_evict_s = float(os.environ.get("AEGIS_CACHE_TTL", "3600")) + float(os.environ.get("AEGIS_CACHE_GRACE", "1800"))
+        _log.info(
+            "[aegis-gc] started thresholds=%s interval=%ss idle_evict=%ss (1h+30m grace)",
+            list(gc.get_threshold()), int(interval_s), int(idle_hard_evict_s),
+        )
 
         async def _hygiene_loop():
             while True:
                 await asyncio.sleep(interval_s)
                 try:
-                    gc_stats["idle_sessions_swept"] += lifespan_mgr.sweep_idle_sessions(3600.0)
-                    gc_stats["cache_entries_swept"] += proxy_service.sweep_cache()
+                    swept_sess = lifespan_mgr.sweep_idle_sessions(idle_hard_evict_s)
+                    swept_cache = proxy_service.sweep_cache()
+                    gc_stats["idle_sessions_swept"] += swept_sess
+                    gc_stats["cache_entries_swept"] += swept_cache
                     collected = gc.collect(1)
                     if gc.get_count()[2] >= 12:
                         collected += gc.collect(2)
                     gc_stats["runs"] += 1
                     gc_stats["collected_total"] += int(collected)
+                    if swept_sess or swept_cache or collected:
+                        _log.info(
+                            "[aegis-gc] run=%d collected=%d swept_sessions=%d swept_cache=%d rss_mb=%s open_fds=%s",
+                            gc_stats["runs"], collected, swept_sess, swept_cache, _process_rss_mb(), _open_fd_count(),
+                        )
                 except Exception:
                     pass
 
