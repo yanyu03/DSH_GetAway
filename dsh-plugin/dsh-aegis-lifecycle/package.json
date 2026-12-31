@@ -1,0 +1,7 @@
+{
+  "name": "dsh-aegis-lifecycle",
+  "version": "1.2.0",
+  "type": "module",
+  "main": "index.js",
+  "description": "Auto-start Aegis 8778 portable FastAPI gateway with DSH and cleanly stop owned child on DSH exit (cross-platform, fail-open)."
+}

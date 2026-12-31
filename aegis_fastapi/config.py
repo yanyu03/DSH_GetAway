@@ -131,7 +131,7 @@ class GatewaySettings:
     max_slot_length: int = 28
     allowed_roots: tuple[str, ...] = field(default_factory=_default_allowed_roots)
     providers: dict[str, dict[str, Any]] = field(default_factory=default_providers)
-    version: str = "1.1.0-easy"
+    version: str = "1.2.0-rc1"
 
     @classmethod
     def from_config(cls, config_path: str | None = None) -> "GatewaySettings":
