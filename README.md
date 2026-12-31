@@ -1,25 +1,39 @@
 # DSH_GetAway (Aegis DSH Gateway)
 
-## EasyToPlay 一键安装版（`v1.0.0-beta` · Win / Linux / macOS / Docker）
+## EasyToPlay 一键安装版（`v1.2.0-rc1` · Win / Linux / macOS / Docker / AI 命令行直装）
 
-想 30 秒体验**跨平台、零本机绑定、无多余工具**的本地治理底座（内置跨平台 `RuntimeFeel` + `LocalCommandSender` 3 头 8 槽序列化拼装 + `PostLifeSpan` 2→8 慢启动限流与 `401/422/429/403/400` 严格分层，兼容 DeepSeek / 阿里云百炼 / 腾讯云混元）：
-
-```bash
-# macOS / Linux（国内建议加 --cn 走清华源）
-sh easy-to-play/install.sh --cn
-
-# Windows PowerShell 5.1 / 7（国内建议加 -CnMirror）
-powershell -ExecutionPolicy Bypass -File easy-to-play\install.ps1 -CnMirror
-
-# Docker 一键拉起（适配腾讯云 Lighthouse / 阿里云计算巢）
-docker compose up -d --build
-```
-
-启动后可另开终端运行 3 秒全链路演示脚本，直观验证 `RuntimeFeel` → 3 头 8 槽拼装 → 冷启动 2 并发 `429` → 回收扩容 `2→4` → 重放 `422` / 缺票 `401` / 裸命令 `403`：
+> **给各平台 AI Agent（DSH / Claude Code / Cursor / Codex / Antigravity / OpenCode）的一行零交互命令**：克隆、隔离建 `.venv-easy`、跑完自检、自动探测并接入 DSH 随启随停插件，最后吐出机器可读 JSON 回执：
 
 ```bash
-.venv-easy/bin/python easy-to-play/demo_cmd_frame.py   # Windows: .venv-easy\Scripts\python.exe easy-to-play\demo_cmd_frame.py
+# macOS / Linux（默认 GitHub）
+curl -fsSL https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-click.sh | sh
+
+# macOS / Linux（国内清华 PyPI 镜像加速）
+curl -fsSL https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-click.sh | sh -s -- --cn
+
+# Windows PowerShell 5.1 / 7（国内镜像可在前加 $env:AEGIS_USE_CN="1"; ）
+irm https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-click.ps1 | iex
 ```
+
+已克隆到本地时，也可手动安装或 Docker 拉起：
+
+```bash
+sh easy-to-play/install.sh --cn                  # macOS / Linux
+powershell -ExecutionPolicy Bypass -File easy-to-play\install.ps1 -CnMirror  # Windows
+python3 easy-to-play/claim_dsh.py                # 一键幂等认领 DSH + 随启随停插件
+docker compose up -d --build                     # Docker（适配腾讯云 / 阿里云 / 2GB VPS）
+```
+
+### `v1.2.0-rc1` 核心亮点
+- **内置零依赖单页状态看板（`GET /` · `GET /ui`）**：打开 `http://127.0.0.1:8778/ui` 即看实时缓存命中率、吞吐 `T/s`、GC/RSS/FD、并发租约与已配置供应商（公网启用 `AEGIS_API_TOKEN` 时自动弹出 Token 验证，Token 仅存浏览器 `sessionStorage`）。
+- **DSH 随启随停插件（`dsh-plugin/dsh-aegis-lifecycle`）**：开 DSH 自动拉起本地 `8778`（默认 `14ms` SSE 平滑节拍），关 DSH 优雅 `SIGTERM` 回收；若端口已有外部进程则自动避让、绝不误杀。
+- **纯 ASGI 零缓冲流式引擎**：全量替换 `BaseHTTPMiddleware` 为纯 ASGI 中间件 + `httpx` HTTP/2 多路复用（`h2`）+ 零拷贝 SSE 透传 + `uvloop`/`httptools`；内置 `1h + 30m` 二次激活宽限纯内存缓存（`12 MB` 硬顶、零磁盘磨损）与 5 分钟 `[aegis-gc]` 保洁循环。
+- **多租户唯一 API Key + 严格 BYOK 隔离**：配置 `AEGIS_TENANT_TOKENS=alice:agk_xxx,bob:agk_yyy` 后，租户通过 `X-Aegis-Token` 鉴权并在 `Authorization: Bearer <自有上游Key>` 携带自己的上游 Key；外部租户严禁回退使用宿主机余额（缺 Key 返回 `401 TENANT_UPSTREAM_KEY_REQUIRED`），会话配额与缓存按 `tenant_id` 强隔离，且完全不篡改租户原有提示词规则。
+- **3 秒命令行协议演示**：
+  ```bash
+  .venv-easy/bin/python easy-to-play/demo_cmd_frame.py   # Windows: .venv-easy\Scripts\python.exe easy-to-play\demo_cmd_frame.py
+  ```
+- Agent 自装配规范：[AGENT_INSTALL.md](AGENT_INSTALL.md) · 架构文档：[docs/PRODUCT_ARCHITECTURE_V1_1.md](docs/PRODUCT_ARCHITECTURE_V1_1.md)
 
 ---
 

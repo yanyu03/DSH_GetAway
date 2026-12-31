@@ -55,3 +55,24 @@
 | `POST /gw/cmd/send` | Stage 2：凭票据独占执行并按生命周期回收租约 |
 | `POST /v1/chat/completions` | OpenAI 兼容透明代理（默认直连官方 `deepseek-flash` + 默认思考） |
 | `GET /gw/telemetry` | 实时 Token、KV-Cache 命中率与换窗建议统计 |
+| `GET /` · `GET /ui` | 内置零依赖单页状态看板（支持 `AEGIS_API_TOKEN` 会话级验证） |
+| `GET /v1/models` | OpenAI 兼容模型发现列表 |
+
+---
+
+## 5. `v1.2.0-rc1` 产品化与多租户容灾演进
+
+1. **纯 ASGI 零包装流式与 HTTP/2 多路复用**：
+   - `RequestContextMiddleware`、`ApiTokenAuthMiddleware`、`PostLifeSpanMiddleware` 全部重构为纯 ASGI 中间件，消除 `BaseHTTPMiddleware` 对 SSE 的多层任务组包装；
+   - 上游启用 `httpx.AsyncClient(http2=True)` 300s 长连接池；VPS 裸模式（`AEGIS_SSE_PACE_MS=0`）走零拷贝原始字节透传，本地平滑模式（如 `AEGIS_SSE_PACE_MS=14`）平滑跨洋微抖动。
+2. **多租户唯一网关 Key + 严格 BYOK 隔离**：
+   - 通过 `AEGIS_TENANT_TOKENS="tenantA:agk_xxx,tenantB:agk_yyy"` 为每个租户颁发唯一网关 Key（`X-Aegis-Token`）；
+   - 外部租户强制 BYOK（`Authorization: Bearer <租户自有上游Key>`），严禁回退使用宿主机 `.env` 密钥（缺 Key 返回 `401 TENANT_UPSTREAM_KEY_REQUIRED`）；
+   - 会话配额与内存缓存均按 `tenant_id` 隔离，`/v1/chat/completions` 全量纳入 `PostLifeSpan`（全局 `10 req/min` + 多租户并发锁 `10` + 断连 `finally` 归还租约），且不篡改租户客户端原有系统规则。
+3. **零磁盘磨损内存缓存与 GC 治理**：
+   - `BoundedTTLCache` 纯内存 LRU（硬顶 `12 MB / 256` 条），实行 **`1h` 热窗 + `30m` 二次激活宽限**（`5400s` 无二次激活自动硬删）；
+   - FastAPI `lifespan` 启动时调优 GC 阈值至 `[1200, 15, 15]`，每 5 分钟执行一次 `[aegis-gc]` 保洁并清理空闲会话与过期缓存，停机时优雅关闭 `httpx` 连接池。
+4. **AI 友好一键安装与 DSH 随启随停**：
+   - 提供 `easy-to-play/one-click.sh`（macOS/Linux）与 `easy-to-play/one-click.ps1`（Windows）单行非交互安装器，结尾输出机器可读 JSON 回执；
+   - 提供 `dsh-plugin/dsh-aegis-lifecycle` 零依赖插件与 `easy-to-play/claim_dsh.py` 幂等认领脚本，实现 DSH 随启随停且绝不误杀外部已运行网关。
+
