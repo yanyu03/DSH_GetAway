@@ -124,3 +124,66 @@ def test_decorators_whitespace_and_readonly_enforcement():
     bad_path = _valid_frame(feel, slot_1="ls", slot_2="/etc")
     r_path = client.post("/gw/cmd/prepare", json={"session_id": "dec-s", "fields": bad_path})
     assert r_path.status_code == 403 and r_path.json()["code"] == "PATH_OUT_OF_SCOPE"
+
+
+def test_global_rate_limit_10_per_min_and_multitenant_10_lock():
+    # 1. Global 10 req/min limit across multiple tenants
+    settings_rl = GatewaySettings(
+        ticket_ttl_seconds=30.0,
+        rate_window_seconds=60.0,
+        max_requests_per_window=10,
+        initial_concurrency=2,
+        max_concurrency=10,
+    )
+    client_rl = TestClient(create_gateway_app(settings_rl))
+    h = client_rl.get("/health").json()
+    assert "host_resources" in h and "disk_free_mb" in h["host_resources"]
+
+    feel = client_rl.get("/gw/feel").json()
+    for i in range(10):
+        tid = f"tenant-rl-{i}"
+        resp = client_rl.post(
+            "/gw/cmd/prepare",
+            json={"session_id": tid, "fields": _valid_frame(feel)},
+            headers={"X-GW-Session": tid},
+        )
+        assert resp.status_code == 200, f"req {i} failed: {resp.text}"
+
+    # 11th request from a brand-new tenant must still be blocked by global 10/min cap
+    r11 = client_rl.post(
+        "/gw/cmd/prepare",
+        json={"session_id": "tenant-rl-11", "fields": _valid_frame(feel)},
+        headers={"X-GW-Session": "tenant-rl-11"},
+    )
+    assert r11.status_code == 429 and r11.json()["code"] == "RATE_LIMIT_EXCEEDED"
+
+    # 2. Multi-tenant global concurrency lock = 10 (5 tenants x 2 slots = 10; 6th tenant blocked)
+    settings_mt = GatewaySettings(
+        ticket_ttl_seconds=30.0,
+        rate_window_seconds=60.0,
+        max_requests_per_window=30,
+        initial_concurrency=2,
+        max_concurrency=10,
+    )
+    client_mt = TestClient(create_gateway_app(settings_mt))
+    for t in range(5):
+        tid = f"tenant-mt-{t}"
+        for _ in range(2):
+            resp = client_mt.post(
+                "/gw/cmd/prepare",
+                json={"session_id": tid, "fields": _valid_frame(feel)},
+                headers={"X-GW-Session": tid},
+            )
+            assert resp.status_code == 200
+
+    # 6th tenant tries to acquire slot 11 -> 429 CONCURRENCY_QUOTA_EXCEEDED with global_active_leases == 10
+    r_cap = client_mt.post(
+        "/gw/cmd/prepare",
+        json={"session_id": "tenant-mt-6", "fields": _valid_frame(feel)},
+        headers={"X-GW-Session": "tenant-mt-6"},
+    )
+    assert r_cap.status_code == 429
+    body_cap = r_cap.json()
+    assert body_cap["code"] == "CONCURRENCY_QUOTA_EXCEEDED"
+    assert body_cap["global_active_leases"] == 10
+

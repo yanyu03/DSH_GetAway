@@ -48,6 +48,7 @@ class PostLifeSpanManager:
 
         self._active_leases: dict[str, dict[str, Any]] = {}
         self._sessions: dict[str, dict[str, Any]] = {}
+        self._global_req_ts: deque[float] = deque()
         self._stats: dict[str, int] = {
             "leases_granted": 0,
             "reclaimed_completed": 0,
@@ -80,17 +81,23 @@ class PostLifeSpanManager:
             self._sweep_expired_locked(now)
             sess = self._session_locked(session_id)
 
+            # 1. Global + per-session sliding-window request rate limit (protects small VPS)
             cutoff = now - self.rate_window_seconds
+            while self._global_req_ts and self._global_req_ts[0] < cutoff:
+                self._global_req_ts.popleft()
             while sess["req_ts"] and sess["req_ts"][0] < cutoff:
                 sess["req_ts"].popleft()
-            if len(sess["req_ts"]) >= self.max_requests_per_window:
+            if len(self._global_req_ts) >= self.max_requests_per_window or len(sess["req_ts"]) >= self.max_requests_per_window:
                 self._stats["blocks_429_rate"] += 1
-                retry_after = max(0.5, round(self.rate_window_seconds - (now - sess["req_ts"][0]), 2))
+                oldest = self._global_req_ts[0] if self._global_req_ts else sess["req_ts"][0]
+                retry_after = max(0.5, round(self.rate_window_seconds - (now - oldest), 2))
                 return False, 429, {
                     "ok": False,
                     "code": "RATE_LIMIT_EXCEEDED",
                     "sent": False,
                     "retry_after_s": retry_after,
+                    "window_s": self.rate_window_seconds,
+                    "max_reqs_per_window": self.max_requests_per_window,
                     "error": f"Rate limit exceeded ({self.max_requests_per_window} req/{int(self.rate_window_seconds)}s).",
                 }
 
@@ -103,14 +110,16 @@ class PostLifeSpanManager:
                     "code": "CONCURRENCY_QUOTA_EXCEEDED",
                     "sent": False,
                     "active_leases": sess_active,
+                    "global_active_leases": len(self._active_leases),
                     "granted_concurrency": granted_cap,
                     "max_concurrency": self.max_concurrency,
-                    "error": f"Concurrency quota full ({sess_active}/{granted_cap}, max {self.max_concurrency}).",
+                    "error": f"Concurrency quota full (session={sess_active}/{granted_cap}, global={len(self._active_leases)}/{self.max_concurrency}).",
                 }
 
             exp = now + float(ttl_seconds)
             self._active_leases[ticket_id] = {"session_id": session_id, "issued_at": now, "exp": exp}
             sess["req_ts"].append(now)
+            self._global_req_ts.append(now)
             self._stats["leases_granted"] += 1
             return True, 200, {
                 "lease_ticket": ticket_id,

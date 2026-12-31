@@ -34,6 +34,11 @@ fi
 echo "[1/5] Using Python: $($PY_BIN --version)"
 VENV_DIR="$REPO_ROOT/.venv-easy"
 if [ ! -d "$VENV_DIR" ]; then
+  if ! "$PY_BIN" -c "import ensurepip" >/dev/null 2>&1; then
+    echo "[ERROR] Python venv/ensurepip module is missing." >&2
+    echo "        On Ubuntu/Debian, run: sudo apt-get update && sudo apt-get install -y python3-venv" >&2
+    exit 1
+  fi
   echo "[2/5] Creating virtual environment at $VENV_DIR ..."
   "$PY_BIN" -m venv "$VENV_DIR"
 else

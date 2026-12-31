@@ -46,11 +46,23 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, Any]:
+        import shutil as _shutil
+        disk_free_mb = round(_shutil.disk_usage(".").free / (1024 * 1024), 1)
+        mem_avail_mb = None
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as mf:
+                for line in mf:
+                    if line.startswith("MemAvailable:"):
+                        mem_avail_mb = round(int(line.split()[1]) / 1024.0, 1)
+                        break
+        except Exception:
+            pass
         return {
             "status": "ok",
             "version": cfg.version,
             "default_provider": cfg.default_provider,
             "cf_relay_enabled": cfg.cf_relay_enabled,
+            "host_resources": {"disk_free_mb": disk_free_mb, "mem_avail_mb": mem_avail_mb},
             "runtime_feel": probe_runtime_feel(force=False)["host"],
             "post_lifespan": lifespan_mgr.snapshot(),
             "watchdog": watchdog.snapshot(),
