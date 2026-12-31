@@ -17,6 +17,12 @@ try:
 except Exception:
     _httpx = None
 
+try:
+    import h2 as _h2  # noqa: F401
+    _HTTP2_AVAILABLE = True
+except Exception:
+    _HTTP2_AVAILABLE = False
+
 from aegis_fastapi.config import GatewaySettings, inherit_deepseek_api_key
 from aegis_fastapi.decorators import GatewayPolicyError
 
@@ -98,8 +104,9 @@ class UpstreamProxyService:
         self._sse_pace_ms = float(os.environ.get("AEGIS_SSE_PACE_MS", "0"))
         self._http_client = (
             _httpx.Client(
+                http2=_HTTP2_AVAILABLE,
                 timeout=120.0,
-                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=300.0),
+                limits=_httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=300.0),
             )
             if _httpx is not None
             else None
@@ -111,8 +118,9 @@ class UpstreamProxyService:
             return None
         if self._async_client is None or getattr(self._async_client, "is_closed", False):
             self._async_client = _httpx.AsyncClient(
+                http2=_HTTP2_AVAILABLE,
                 timeout=_httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
-                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=300.0),
+                limits=_httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=300.0),
             )
         return self._async_client
 
@@ -330,30 +338,54 @@ class UpstreamProxyService:
             aclient = self._get_async_client()
             if aclient is not None:
                 async with aclient.stream("POST", endpoint, content=payload_bytes, headers=hdrs) as resp:
-                    async for line in resp.aiter_lines():
-                        if pace_s > 0.0 and line.startswith("data: ") and "[DONE]" not in line:
-                            now_p = time.perf_counter()
-                            if last_emit > 0.0:
-                                gap = now_p - last_emit
-                                if gap < pace_s:
-                                    await asyncio.sleep(pace_s - gap)
-                            last_emit = time.perf_counter()
-                        # Flush every SSE line immediately without waiting for 16KB socket chunks
-                        yield (line + "\n").encode("utf-8")
-                        if line.startswith("data: ") and '"usage"' in line:
-                            try:
-                                obj = json.loads(line[6:])
-                                u = obj.get("usage") or {}
-                                if u:
-                                    pt = int(u.get("prompt_tokens") or pt)
-                                    ct = int(
-                                        u.get("prompt_cache_hit_tokens")
-                                        or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
-                                        or ct
-                                    )
-                                    ot = int(u.get("completion_tokens") or ot)
-                            except Exception:
-                                pass
+                    if pace_s <= 0.0:
+                        # Zero-copy raw byte passthrough for minimum decode latency
+                        tail_buf = b""
+                        async for chunk in resp.aiter_bytes():
+                            if chunk:
+                                yield chunk
+                                if b'"usage"' in chunk or tail_buf:
+                                    tail_buf = (tail_buf + chunk)[-2048:]
+                        if tail_buf:
+                            for raw_ln in tail_buf.splitlines():
+                                if raw_ln.startswith(b"data: ") and b'"usage"' in raw_ln:
+                                    try:
+                                        obj = json.loads(raw_ln[6:].decode("utf-8", errors="ignore"))
+                                        u = obj.get("usage") or {}
+                                        if u:
+                                            pt = int(u.get("prompt_tokens") or pt)
+                                            ct = int(
+                                                u.get("prompt_cache_hit_tokens")
+                                                or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+                                                or ct
+                                            )
+                                            ot = int(u.get("completion_tokens") or ot)
+                                    except Exception:
+                                        pass
+                    else:
+                        async for line in resp.aiter_lines():
+                            if line.startswith("data: ") and "[DONE]" not in line:
+                                now_p = time.perf_counter()
+                                if last_emit > 0.0:
+                                    gap = now_p - last_emit
+                                    if gap < pace_s:
+                                        await asyncio.sleep(pace_s - gap)
+                                last_emit = time.perf_counter()
+                            yield (line + "\n").encode("utf-8")
+                            if line.startswith("data: ") and '"usage"' in line:
+                                try:
+                                    obj = json.loads(line[6:])
+                                    u = obj.get("usage") or {}
+                                    if u:
+                                        pt = int(u.get("prompt_tokens") or pt)
+                                        ct = int(
+                                            u.get("prompt_cache_hit_tokens")
+                                            or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+                                            or ct
+                                        )
+                                        ot = int(u.get("completion_tokens") or ot)
+                                except Exception:
+                                    pass
             else:
                 req = urllib.request.Request(endpoint, data=payload_bytes, headers=hdrs, method="POST")
                 with urllib.request.urlopen(req, timeout=120) as resp:
@@ -399,6 +431,7 @@ class UpstreamProxyService:
             "cache_hit_pct": round(100.0 * tot_ct / tot_pt, 1) if tot_pt else 0.0,
             "completion_tokens": tot_ot,
             "sse_pace_ms": self._sse_pace_ms,
+            "http2_upstream": _HTTP2_AVAILABLE,
             "temp_cache": self._cache.snapshot(),
             "recent": recs[-10:],
         }
