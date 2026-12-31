@@ -83,81 +83,42 @@ python3 easy-to-play/claim_dsh.py
 2. 配置 `AEGIS_API_TOKEN`（管理员）与 `AEGIS_TENANT_TOKENS=alice:agk_xxx,bob:agk_yyy`（租户唯一令牌），外部租户须在 `Authorization: Bearer <自有上游Key>` 中自带 Key；
 3. 边缘 WAF 放行 `GET/HEAD`（`/`、`/ui`、`/ui/assets/*`、`/health`）及带鉴权头的 `/gw/*`、`/v1/*`，拦截其余扫描流量。
 
-- Agent 自装配规范：[AGENT_INSTALL.md](AGENT_INSTALL.md) · 架构文档：[docs/PRODUCT_ARCHITECTURE_V1_1.md](docs/PRODUCT_ARCHITECTURE_V1_1.md) · 进阶治理规范：[docs/GETTING_STARTED_AND_NOTICE.md](docs/GETTING_STARTED_AND_NOTICE.md)
+- **实证论文（系列 III · 含 `v1.2.0-rc2` 全量实测）**：[docs/DSH_GetAway_系列III_跨平台协议治理与算力经济学实证论文.md](docs/DSH_GetAway_系列III_跨平台协议治理与算力经济学实证论文.md)
+- **Agent 自装配规范**：[AGENT_INSTALL.md](AGENT_INSTALL.md)
+- **产品架构规范**：[docs/PRODUCT_ARCHITECTURE_V1_1.md](docs/PRODUCT_ARCHITECTURE_V1_1.md)
 
 ---
 
-## 项目简介
-
-**DSH_GetAway（Aegis DSH Gateway）** 是一套面向本地 Coding Agent（DeepSeek Harness / OpenAI 兼容客户端）的**本地优先治理网关、可观测性与多供应商前哨编排框架**。
-
-在不改动上游模型权重与服务商服务端配置的前提下，通过**“剥离客户端冗长预设 + 本地治理网关”**双层协同，实现低内耗、高缓存命中、严守红线的工程级自主执行：
-
-- **KV-Cache 护盾（`GW-MACRO v2`）**：在 `>32K` 长上下文下严禁切换 `thinking` 模式以防缓存雪崩，实测长期缓存命中率 **97%–98%**。
-- **免默写正向信号**：后置检测思考/输出膨胀（`out >= 6000` 或 `reasoning >= 4500`），仅在下一跳工具结果末尾追加零前缀破坏的轻反馈，显著压制“脑内先默写整份代码”的病理。
-- **默认只读 + 按任务动态分配规则**：所有工具与调度口默认 `read_only=true`，规则与工具列表按任务类型最小化裁剪（`POST /api/v1/agent/policy`）。
-- **加密根级看门狗（`gw_watchdog.py`）**：工具执行前强制拦截越权/破坏性命令/BSD 陷阱/机密读取，返回标准 `WD-E101..WD-E403` 错误码与一步自救指引（详见 [docs/WD_MANUAL.md](docs/WD_MANUAL.md)）。
-- **热加载精简模式矩阵（`presets/*.md`）**：内置 `anty` / `standard` / `chat` / `cordis` / `raw` 5 款模式，修改即热生效、零重启。实测将 10K 冗长官方预设净化为 `anty` 后：
-  - 平均思考长度 **-60.6%**（`4,298 → 1,692` 字）
-  - 最长思考峰值 **-76.9%**（`51,659 → 11,929` 字）
-  - 自我怀疑拉扯密度 **-63.4%**（`9.28 → 3.40` 次/步）
-  - 中途废话播报 **-100%**（`176 → 0` 步），工具并发密度提升至 **1.75 工具/步**
-- **双供应商并发前哨（`POST /api/v1/agent/outpost`）**：一条请求并发打向两家独立上游供应商（`cloud` + `comd`），按角色分工与交叉验真。
-- **全链路白盒遥测与 Session 解剖**：支持 Agent 自研只读看门狗心跳上报并自动序列化为 `RESEARCH_DIGEST.md`，内置本地 Session 录制与 `.zip`/`.jsonl`/`.zstd` 只读解剖。
-
----
-
-## 目录结构
+## 仓库目录结构（纯粹统一网关 · 零私货）
 
 ```text
 DSH_GetAway/
-├── README.md                          # 项目总览与门槛声明
-├── API.md                             # 标准化 REST API 契约（/api/v1/* + 兼容映射）
-├── config.py                          # 统一环境变量配置与 OpenAPI 3.0.3 生成器
-├── .env.example                       # 环境变量模板（零真实密钥）
-├── gateway/
-│   ├── server.py                      # 标准化 HTTP 网关主入口
-│   ├── macro_controller.py            # GW-MACRO v2（KV-Cache 护盾、免默写信号、溢出截流）
-│   ├── gw_watchdog.py                 # 加密看门狗与 WD-E* 执法引擎
-│   ├── auto_relief.py                 # 三档前向泄压（250K / 320K / 460K 四柱检查点）
-│   ├── gw_tools.py                    # 受控工具链、按需策略、Xcode 调度、双前哨并发
-│   ├── dsh_telemetry.py               # 自研看门狗准入与结构化研究摘要序列化
-│   └── session_recorder.py            # 本地 Session 录制、病理打标与只读解剖器
-├── presets/                           # 5 款热加载提示词（anty / standard / chat / cordis / raw）
-├── dsh-presets/                       # DSH 桌面端 Anty 净化规则库（含一键安全安装/回滚脚本）
+├── README.md                                  # 项目总览与标准操作顺序说明
+├── AGENT_INSTALL.md                           # AI Agent 零交互自装配规范
+├── aegis.config.example.json                  # 统一配置模板（零真实密钥）
+├── .env.example                               # 环境变量模板（零真实密钥）
+├── requirements-easy.txt                      # 轻量 Python 依赖清单
+├── Dockerfile / docker-compose.yml            # 跨平台容器部署配置
+├── aegis_fastapi/                             # 统一 FastAPI 协议治理网关核心
+│   ├── app.py                                 # FastAPI 主入口、/gw/*、/v1/* 与 /ui 挂载
+│   ├── config.py                              # GatewaySettings 单一配置真源、AEGIS_PROFILE 与 Config CLI
+│   ├── middlewares.py                         # 纯 ASGI 中间件（PostLifeSpan / 多租户 Token / RequestContext）
+│   ├── command_sender.py                      # 两阶段 HMAC 票据命令执行器（严格只读 / 开放非高危）
+│   ├── decorators.py                          # 3 头 + 8 槽原子帧校验与精确 HTTP 故障指针
+│   ├── rules_dispatch.py                      # 按需规则下放（/gw/rules/request）与外置 AEGIS_RULES_DIR 支持
+│   ├── runtime_feel.py                        # 跨平台宿主/Shell/工具方言自探层
+│   ├── upstream_proxy.py                      # 官方直连优先代理、HTTP/2 流式、in_flight 遥测与 RAM-only 缓存
+│   ├── watchdog.py                            # 看门狗信号检测
+│   ├── dashboard.py                           # 内置回退看板模板
+│   └── frontend/                              # 离线 Bootstrap 5 + 原生 ESM 状态看板（/ui）
+├── easy-to-play/                              # 跨平台一键安装器、DSH 认领脚本与协议演示
+├── dsh-plugin/dsh-aegis-lifecycle/            # DSH 随启随停通用插件（含单测）
 ├── docs/
-│   ├── GETTING_STARTED_AND_NOTICE.md  # 入门须知、网关规范与新手须知（必读）
-│   ├── WD_MANUAL.md                   # 看门狗错误码公开说明书
-│   ├── XCODE_NORM.md                  # Xcode / Metal / Swift 受控调度规范
-│   └── DSH_WATCHDOG_CHARTER.md        # 自研看门狗准入与 Session 呈报规范
+│   ├── DSH_GetAway_系列III_跨平台协议治理与算力经济学实证论文.md
+│   └── PRODUCT_ARCHITECTURE_V1_1.md
 └── tests/
-    └── test_gateway_std.py            # 离线自检套件与零敏感串/路径脱敏门禁
+    └── test_aegis_fastapi.py                  # 核心单元测试与安全边界回归套件
 ```
-
----
-
-## 快速启动（进阶用户）
-
-```bash
-git clone https://github.com/yanyu03/DSH_GetAway.git
-cd DSH_GetAway
-cp .env.example .env
-# 在 .env 中填入你自己的上游 API Key（严禁提交 .env）
-
-# 1. 运行离线自检与敏感串零泄露门禁
-python3 tests/test_gateway_std.py
-
-# 2. 启动本地治理网关（默认 127.0.0.1:8799）
-python3 gateway/server.py
-
-# 3. 验证健康状态与 OpenAPI 契约
-curl -s http://127.0.0.1:8799/health | jq .
-curl -s http://127.0.0.1:8799/api/v1/openapi.json | jq '.paths | keys'
-```
-
-- 完整接口契约：[API.md](API.md)
-- 必读入门与规范：[docs/GETTING_STARTED_AND_NOTICE.md](docs/GETTING_STARTED_AND_NOTICE.md)
-- 项目现状与 PR 审阅说明：[docs/PR_SUBMISSION_AND_HONEST_STATUS.md](docs/PR_SUBMISSION_AND_HONEST_STATUS.md)
 
 ## 联系方式
 
