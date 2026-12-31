@@ -202,3 +202,29 @@ class PostLifeSpanMiddleware(BaseHTTPMiddleware):
             granted, max_cap = self.manager.session_quota(session_id)
             response.headers["X-GW-Concurrency-Quota"] = f"{granted}/{max_cap}"
         return response
+
+
+class ApiTokenAuthMiddleware(BaseHTTPMiddleware):
+    """Optional Bearer / X-Aegis-Token guard for internet-exposed gateways (active only when AEGIS_API_TOKEN is set)."""
+
+    def __init__(self, app, token: str | None = None):
+        super().__init__(app)
+        import os as _os
+        self._token = (token if token is not None else _os.environ.get("AEGIS_API_TOKEN", "")).strip()
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        if not self._token or request.url.path == "/health":
+            return await call_next(request)
+        import hmac as _hmac
+        from starlette.responses import JSONResponse as _JSONResponse
+
+        auth = request.headers.get("Authorization", "").strip()
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        hdr_tok = request.headers.get("X-Aegis-Token", "").strip()
+        candidate = bearer or hdr_tok
+        if not candidate or not _hmac.compare_digest(candidate, self._token):
+            return _JSONResponse(
+                status_code=401,
+                content={"ok": False, "code": "API_TOKEN_REQUIRED", "error": "Valid Authorization Bearer or X-Aegis-Token required."},
+            )
+        return await call_next(request)

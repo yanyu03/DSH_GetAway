@@ -10,6 +10,7 @@ from aegis_fastapi.command_sender import LocalCommandSenderService
 from aegis_fastapi.config import GatewaySettings
 from aegis_fastapi.decorators import GatewayPolicyError
 from aegis_fastapi.middlewares import (
+    ApiTokenAuthMiddleware,
     PostLifeSpanManager,
     PostLifeSpanMiddleware,
     RequestContextMiddleware,
@@ -38,6 +39,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         redoc_url=None,
     )
     app.add_middleware(PostLifeSpanMiddleware, manager=lifespan_mgr)
+    app.add_middleware(ApiTokenAuthMiddleware)
     app.add_middleware(RequestContextMiddleware)
 
     @app.exception_handler(GatewayPolicyError)
@@ -135,10 +137,16 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         authorization: str = Header(default=""),
         x_gw_provider: str | None = Header(default=None),
     ) -> JSONResponse:
+        import os as _os
+        gw_tok = _os.environ.get("AEGIS_API_TOKEN", "").strip()
+        eff_auth = authorization
+        if gw_tok and authorization.strip().lower().startswith("bearer "):
+            if authorization.strip()[7:].strip() == gw_tok:
+                eff_auth = ""
         status_code, data = proxy_service.forward_chat_completion(
             body=payload,
             provider_hint=x_gw_provider,
-            incoming_auth=authorization,
+            incoming_auth=eff_auth,
         )
         return JSONResponse(status_code=status_code, content=data)
 

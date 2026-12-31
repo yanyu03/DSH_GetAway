@@ -187,3 +187,14 @@ def test_global_rate_limit_10_per_min_and_multitenant_10_lock():
     assert body_cap["code"] == "CONCURRENCY_QUOTA_EXCEEDED"
     assert body_cap["global_active_leases"] == 10
 
+
+def test_optional_api_token_guard(monkeypatch):
+    monkeypatch.setenv("AEGIS_API_TOKEN", "test-secret-token-123")
+    client = _make_client()
+    assert client.get("/health").status_code == 200
+    assert client.get("/gw/feel").status_code == 401
+    assert client.get("/gw/feel", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/gw/feel", headers={"Authorization": "Bearer test-secret-token-123"}).status_code == 200
+    assert client.get("/gw/feel", headers={"X-Aegis-Token": "test-secret-token-123"}).status_code == 200
+
+
