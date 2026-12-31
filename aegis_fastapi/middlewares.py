@@ -250,24 +250,58 @@ class PostLifeSpanMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
-class ApiTokenAuthMiddleware:
-    """Pure ASGI optional Bearer / X-Aegis-Token guard (active only when AEGIS_API_TOKEN is set; zero SSE wrapping)."""
+def _parse_tenant_tokens(raw: str) -> dict[str, str]:
+    """Parse AEGIS_TENANT_TOKENS='t1:key1,t2:key2' into {token: tenant_id}."""
+    mapping: dict[str, str] = {}
+    for item in (raw or "").split(","):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        tid, tok = item.split(":", 1)
+        tid, tok = tid.strip(), tok.strip()
+        if tid and tok:
+            mapping[tok] = tid
+    return mapping
 
-    def __init__(self, app, token: str | None = None):
+
+class ApiTokenAuthMiddleware:
+    """Pure ASGI multi-tenant Bearer / X-Aegis-Token guard binding scope.state.tenant_id (zero SSE wrapping)."""
+
+    def __init__(self, app, token: str | None = None, tenant_tokens: dict[str, str] | None = None):
         self.app = app
-        self._token = (token if token is not None else os.environ.get("AEGIS_API_TOKEN", "")).strip()
+        self._admin_token = (token if token is not None else os.environ.get("AEGIS_API_TOKEN", "")).strip()
+        self._tenant_map: dict[str, str] = (
+            dict(tenant_tokens)
+            if tenant_tokens is not None
+            else _parse_tenant_tokens(os.environ.get("AEGIS_TENANT_TOKENS", ""))
+        )
+
+    def _resolve_tenant(self, candidate: str) -> str | None:
+        if not candidate:
+            return None
+        if self._admin_token and hmac.compare_digest(candidate, self._admin_token):
+            return "owner"
+        for tok, tid in self._tenant_map.items():
+            if hmac.compare_digest(candidate, tok):
+                return tid
+        return None
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http" or not self._token or scope.get("path") in ("/health", "/ui", "/"):
+        auth_enabled = bool(self._admin_token or self._tenant_map)
+        if scope.get("type") != "http" or not auth_enabled or scope.get("path") in ("/health", "/ui", "/"):
+            if scope.get("type") == "http":
+                scope.setdefault("state", {}).setdefault("tenant_id", "local")
             await self.app(scope, receive, send)
             return
+
+        hdr_tok = _get_header(scope, b"x-aegis-token")
         auth = _get_header(scope, b"authorization")
         bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-        hdr_tok = _get_header(scope, b"x-aegis-token")
-        candidate = bearer or hdr_tok
-        if not candidate or not hmac.compare_digest(candidate, self._token):
+        # Prefer X-Aegis-Token so tenants can put their own BYOK upstream key in Authorization: Bearer
+        tenant_id = self._resolve_tenant(hdr_tok) or self._resolve_tenant(bearer)
+        if not tenant_id:
             body = json.dumps(
-                {"ok": False, "code": "API_TOKEN_REQUIRED", "error": "Valid Authorization Bearer or X-Aegis-Token required."}
+                {"ok": False, "code": "API_TOKEN_REQUIRED", "error": "Valid X-Aegis-Token or Authorization Bearer required."}
             ).encode("utf-8")
             await send({
                 "type": "http.response.start",
@@ -279,4 +313,6 @@ class ApiTokenAuthMiddleware:
             })
             await send({"type": "http.response.body", "body": body, "more_body": False})
             return
+
+        scope.setdefault("state", {})["tenant_id"] = tenant_id
         await self.app(scope, receive, send)

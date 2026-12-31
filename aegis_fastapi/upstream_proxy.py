@@ -173,7 +173,19 @@ class UpstreamProxyService:
             clean_model = str(pcfg.get("default_model") or "deepseek-flash")
         return name, pcfg, clean_model
 
-    def _resolve_api_key(self, pcfg: dict[str, Any], incoming_auth: str = "") -> tuple[str, str]:
+    def _resolve_api_key(
+        self,
+        pcfg: dict[str, Any],
+        incoming_auth: str = "",
+        *,
+        byok_only: bool = False,
+    ) -> tuple[str, str]:
+        if incoming_auth.lower().startswith("bearer "):
+            tok = incoming_auth[7:].strip()
+            if tok and tok not in ("local", "aegis", "none", "test"):
+                return tok, "tenant:byok"
+        if byok_only:
+            return "", "byok_required"
         env_key_name = str(pcfg.get("api_key_env") or "DEEPSEEK_API_KEY")
         if env_key_name == "DEEPSEEK_API_KEY":
             inherited, src = inherit_deepseek_api_key()
@@ -182,10 +194,6 @@ class UpstreamProxyService:
         env_val = os.environ.get(env_key_name, "").strip()
         if env_val:
             return env_val, f"env:{env_key_name}"
-        if incoming_auth.lower().startswith("bearer "):
-            tok = incoming_auth[7:].strip()
-            if tok and tok not in ("local", "aegis", "none", "test"):
-                return tok, "header:authorization"
         return "", "missing"
 
     def _resolve_endpoint(self, pcfg: dict[str, Any]) -> tuple[str, bool]:
@@ -200,15 +208,20 @@ class UpstreamProxyService:
         body: dict[str, Any],
         provider_hint: str | None = None,
         incoming_auth: str = "",
+        *,
+        tenant_id: str = "local",
+        byok_only: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         prov_name, pcfg, target_model = self.resolve_provider(provider_hint, str(body.get("model") or ""))
-        api_key, key_src = self._resolve_api_key(pcfg, incoming_auth)
+        api_key, key_src = self._resolve_api_key(pcfg, incoming_auth, byok_only=byok_only)
         if not api_key:
-            raise GatewayPolicyError(
-                401,
-                "UPSTREAM_API_KEY_MISSING",
-                f"No API key inherited for provider '{prov_name}'. Set {pcfg.get('api_key_env', 'DEEPSEEK_API_KEY')}.",
+            code = "TENANT_UPSTREAM_KEY_REQUIRED" if byok_only else "UPSTREAM_API_KEY_MISSING"
+            msg = (
+                "Tenant BYOK mode active: pass your own upstream API key in Authorization: Bearer <key>."
+                if byok_only
+                else f"No API key inherited for provider '{prov_name}'. Set {pcfg.get('api_key_env', 'DEEPSEEK_API_KEY')}."
             )
+            raise GatewayPolicyError(401, code, msg)
 
         endpoint, used_cf = self._resolve_endpoint(pcfg)
         fwd_body = dict(body)
@@ -227,7 +240,11 @@ class UpstreamProxyService:
         cache_key = ""
         if cache_eligible:
             cache_key = hashlib.sha256(
-                json.dumps({"p": prov_name, "m": target_model, "msgs": fwd_body.get("messages")}, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                json.dumps(
+                    {"t": tenant_id, "p": prov_name, "m": target_model, "msgs": fwd_body.get("messages")},
+                    sort_keys=True,
+                    ensure_ascii=False,
+                ).encode("utf-8")
             ).hexdigest()
             cached = self._cache.get(cache_key)
             if cached is not None:
@@ -332,16 +349,22 @@ class UpstreamProxyService:
         body: dict[str, Any],
         provider_hint: str | None = None,
         incoming_auth: str = "",
+        *,
+        tenant_id: str = "local",
+        byok_only: bool = False,
+        on_done=None,
     ):
-        """Yield SSE frames line-by-line on the async event loop (zero-buffering, low decode jitter)."""
+        """Yield SSE frames on the async event loop (zero-buffering, tenant-isolated BYOK)."""
         prov_name, pcfg, target_model = self.resolve_provider(provider_hint, str(body.get("model") or ""))
-        api_key, key_src = self._resolve_api_key(pcfg, incoming_auth)
+        api_key, key_src = self._resolve_api_key(pcfg, incoming_auth, byok_only=byok_only)
         if not api_key:
-            raise GatewayPolicyError(
-                401,
-                "UPSTREAM_API_KEY_MISSING",
-                f"No API key inherited for provider '{prov_name}'. Set {pcfg.get('api_key_env', 'DEEPSEEK_API_KEY')}.",
+            code = "TENANT_UPSTREAM_KEY_REQUIRED" if byok_only else "UPSTREAM_API_KEY_MISSING"
+            msg = (
+                "Tenant BYOK mode active: pass your own upstream API key in Authorization: Bearer <key>."
+                if byok_only
+                else f"No API key inherited for provider '{prov_name}'. Set {pcfg.get('api_key_env', 'DEEPSEEK_API_KEY')}."
             )
+            raise GatewayPolicyError(401, code, msg)
         endpoint, used_cf = self._resolve_endpoint(pcfg)
         fwd_body = dict(body)
         fwd_body["model"] = target_model
@@ -364,22 +387,48 @@ class UpstreamProxyService:
             pt = ct = ot = 0
             pace_s = max(0.0, self._sse_pace_ms / 1000.0)
             last_emit = 0.0
-            aclient = self._get_async_client()
-            if aclient is not None:
-                async with aclient.stream("POST", endpoint, content=payload_bytes, headers=hdrs) as resp:
-                    if pace_s <= 0.0:
-                        # Zero-copy raw byte passthrough for minimum decode latency
-                        tail_buf = b""
-                        async for chunk in resp.aiter_bytes():
-                            if chunk:
-                                yield chunk
-                                if b'"usage"' in chunk or tail_buf:
-                                    tail_buf = (tail_buf + chunk)[-2048:]
-                        if tail_buf:
-                            for raw_ln in tail_buf.splitlines():
-                                if raw_ln.startswith(b"data: ") and b'"usage"' in raw_ln:
+            succeeded = False
+            try:
+                aclient = self._get_async_client()
+                if aclient is not None:
+                    async with aclient.stream("POST", endpoint, content=payload_bytes, headers=hdrs) as resp:
+                        if pace_s <= 0.0:
+                            # Zero-copy raw byte passthrough for minimum decode latency
+                            tail_buf = b""
+                            async for chunk in resp.aiter_bytes():
+                                if chunk:
+                                    yield chunk
+                                    if b'"usage"' in chunk or tail_buf:
+                                        tail_buf = (tail_buf + chunk)[-2048:]
+                            if tail_buf:
+                                for raw_ln in tail_buf.splitlines():
+                                    if raw_ln.startswith(b"data: ") and b'"usage"' in raw_ln:
+                                        try:
+                                            obj = json.loads(raw_ln[6:].decode("utf-8", errors="ignore"))
+                                            u = obj.get("usage") or {}
+                                            if u:
+                                                pt = int(u.get("prompt_tokens") or pt)
+                                                ct = int(
+                                                    u.get("prompt_cache_hit_tokens")
+                                                    or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+                                                    or ct
+                                                )
+                                                ot = int(u.get("completion_tokens") or ot)
+                                        except Exception:
+                                            pass
+                        else:
+                            async for line in resp.aiter_lines():
+                                if line.startswith("data: ") and "[DONE]" not in line:
+                                    now_p = time.perf_counter()
+                                    if last_emit > 0.0:
+                                        gap = now_p - last_emit
+                                        if gap < pace_s:
+                                            await asyncio.sleep(pace_s - gap)
+                                    last_emit = time.perf_counter()
+                                yield (line + "\n").encode("utf-8")
+                                if line.startswith("data: ") and '"usage"' in line:
                                     try:
-                                        obj = json.loads(raw_ln[6:].decode("utf-8", errors="ignore"))
+                                        obj = json.loads(line[6:])
                                         u = obj.get("usage") or {}
                                         if u:
                                             pt = int(u.get("prompt_tokens") or pt)
@@ -391,58 +440,42 @@ class UpstreamProxyService:
                                             ot = int(u.get("completion_tokens") or ot)
                                     except Exception:
                                         pass
-                    else:
-                        async for line in resp.aiter_lines():
-                            if line.startswith("data: ") and "[DONE]" not in line:
-                                now_p = time.perf_counter()
-                                if last_emit > 0.0:
-                                    gap = now_p - last_emit
-                                    if gap < pace_s:
-                                        await asyncio.sleep(pace_s - gap)
-                                last_emit = time.perf_counter()
-                            yield (line + "\n").encode("utf-8")
-                            if line.startswith("data: ") and '"usage"' in line:
-                                try:
-                                    obj = json.loads(line[6:])
-                                    u = obj.get("usage") or {}
-                                    if u:
-                                        pt = int(u.get("prompt_tokens") or pt)
-                                        ct = int(
-                                            u.get("prompt_cache_hit_tokens")
-                                            or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
-                                            or ct
-                                        )
-                                        ot = int(u.get("completion_tokens") or ot)
-                                except Exception:
-                                    pass
-            else:
-                req = urllib.request.Request(endpoint, data=payload_bytes, headers=hdrs, method="POST")
-                with urllib.request.urlopen(req, timeout=120) as resp:
-                    while True:
-                        raw_line = resp.readline()
-                        if not raw_line:
-                            break
-                        yield raw_line
-            wall_ms = round((time.perf_counter() - t0) * 1000, 1)
-            hit_pct = round(100.0 * ct / pt, 1) if pt > 0 else 0.0
-            with self._lock:
-                self._records.append({
-                    "ts": round(time.time(), 2),
-                    "provider": prov_name,
-                    "model": target_model,
-                    "via_cf": used_cf,
-                    "key_source": key_src,
-                    "wall_ms": wall_ms,
-                    "stream": True,
-                    "prompt_tokens": pt,
-                    "cached_tokens": ct,
-                    "cache_hit_pct": hit_pct,
-                    "completion_tokens": ot,
-                    "think_chars": 0,
-                    "rollover_advised": pt >= self.settings.window_rollover_tokens,
-                })
-                if len(self._records) > 200:
-                    self._records = self._records[-200:]
+                else:
+                    req = urllib.request.Request(endpoint, data=payload_bytes, headers=hdrs, method="POST")
+                    with urllib.request.urlopen(req, timeout=120) as resp:
+                        while True:
+                            raw_line = resp.readline()
+                            if not raw_line:
+                                break
+                            yield raw_line
+                succeeded = True
+            finally:
+                if on_done is not None:
+                    try:
+                        on_done(succeeded)
+                    except Exception:
+                        pass
+                wall_ms = round((time.perf_counter() - t0) * 1000, 1)
+                hit_pct = round(100.0 * ct / pt, 1) if pt > 0 else 0.0
+                with self._lock:
+                    self._records.append({
+                        "ts": round(time.time(), 2),
+                        "tenant": tenant_id,
+                        "provider": prov_name,
+                        "model": target_model,
+                        "via_cf": used_cf,
+                        "key_source": key_src,
+                        "wall_ms": wall_ms,
+                        "stream": True,
+                        "prompt_tokens": pt,
+                        "cached_tokens": ct,
+                        "cache_hit_pct": hit_pct,
+                        "completion_tokens": ot,
+                        "think_chars": 0,
+                        "rollover_advised": pt >= self.settings.window_rollover_tokens,
+                    })
+                    if len(self._records) > 200:
+                        self._records = self._records[-200:]
 
         return _agen()
 

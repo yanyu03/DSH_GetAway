@@ -256,6 +256,51 @@ def test_bounded_ram_ttl_cache_zero_disk_wear():
         assert root.status_code == 200 and "Aegis DSH Gateway" in root.text
 
 
+def test_multi_tenant_unique_tokens_isolation_and_byok_enforcement(monkeypatch):
+    monkeypatch.setenv("AEGIS_API_TOKEN", "owner-secret-key")
+    monkeypatch.setenv("AEGIS_TENANT_TOKENS", "alice:agk_alice_111,bob:agk_bob_222")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-owner-private-balance-never-leak")
+    client = _make_client()
+
+    # Unknown token -> 401
+    assert client.get("/gw/feel", headers={"X-Aegis-Token": "wrong"}).status_code == 401
+
+    # Valid unique tenant tokens pass auth
+    assert client.get("/gw/feel", headers={"X-Aegis-Token": "agk_alice_111"}).status_code == 200
+    assert client.get("/gw/feel", headers={"X-Aegis-Token": "agk_bob_222"}).status_code == 200
+
+    # External tenant WITHOUT their own upstream BYOK key MUST NOT use owner's DEEPSEEK_API_KEY
+    r_no_byok = client.post(
+        "/v1/chat/completions",
+        json={"model": "ds_official/deepseek-flash", "messages": [{"role": "user", "content": "hi"}]},
+        headers={"X-Aegis-Token": "agk_alice_111"},
+    )
+    assert r_no_byok.status_code == 401
+    assert r_no_byok.json()["code"] == "TENANT_UPSTREAM_KEY_REQUIRED"
+
+    # Tenant session isolation: Alice fills her 2-slot slow-start quota; Bob's identical session_id="shared" is unaffected
+    feel = client.get("/gw/feel", headers={"X-Aegis-Token": "agk_alice_111"}).json()
+    for _ in range(2):
+        assert client.post(
+            "/gw/cmd/prepare",
+            json={"session_id": "shared", "fields": _valid_frame(feel)},
+            headers={"X-Aegis-Token": "agk_alice_111"},
+        ).status_code == 200
+    # Alice's 3rd slot -> 429
+    assert client.post(
+        "/gw/cmd/prepare",
+        json={"session_id": "shared", "fields": _valid_frame(feel)},
+        headers={"X-Aegis-Token": "agk_alice_111"},
+    ).status_code == 429
+    # Bob's same session_id="shared" still gets 200 cleanly (isolated under bob:shared)
+    assert client.post(
+        "/gw/cmd/prepare",
+        json={"session_id": "shared", "fields": _valid_frame(feel)},
+        headers={"X-Aegis-Token": "agk_bob_222"},
+    ).status_code == 200
+
+
+
 
 
 

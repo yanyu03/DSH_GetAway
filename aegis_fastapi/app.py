@@ -13,7 +13,7 @@ try:
 except Exception:
     _resource = None
 
-from fastapi import Body, FastAPI, Header, Query
+from fastapi import Body, FastAPI, Header, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from aegis_fastapi.command_sender import LocalCommandSenderService
@@ -201,14 +201,17 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
 
     @app.post("/gw/cmd/prepare")
     def post_cmd_prepare(
+        request: Request,
         payload: dict[str, Any] = Body(...),
         x_gw_session: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        session_id = str(payload.get("session_id") or x_gw_session or "default")
+        tenant_id = str(getattr(request.state, "tenant_id", "local") or "local")
+        raw_sid = str(payload.get("session_id") or x_gw_session or "default")
+        scoped_sid = f"{tenant_id}:{raw_sid}" if tenant_id not in ("local", "owner") else raw_sid
         fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else {}
         return cmd_service.prepare(
             fields=fields,
-            session_id=session_id,
+            session_id=scoped_sid,
             access_mode=str(payload.get("access_mode") or "read_only"),
             allow_write=bool(payload.get("allow_write", False)),
         )
@@ -230,22 +233,55 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     def post_chat_completions(
+        request: Request,
         payload: dict[str, Any] = Body(...),
         authorization: str = Header(default=""),
         x_gw_provider: str | None = Header(default=None),
+        x_gw_session: str | None = Header(default=None),
     ):
-        import os as _os
-        gw_tok = _os.environ.get("AEGIS_API_TOKEN", "").strip()
+        import secrets as _secrets
+        tenant_id = str(getattr(request.state, "tenant_id", "local") or "local")
+        gw_tok = os.environ.get("AEGIS_API_TOKEN", "").strip()
+        global_byok = os.environ.get("AEGIS_BYOK_ONLY", "false").strip().lower() in ("1", "true", "yes")
+        byok_only = global_byok or (tenant_id not in ("local", "owner"))
+
         eff_auth = authorization
-        if gw_tok and authorization.strip().lower().startswith("bearer "):
-            if authorization.strip()[7:].strip() == gw_tok:
+        if authorization.strip().lower().startswith("bearer "):
+            btok = authorization.strip()[7:].strip()
+            # Never forward gateway access tokens to upstream providers
+            if gw_tok and btok == gw_tok:
                 eff_auth = ""
+            elif tenant_id not in ("local", "owner"):
+                # If tenant accidentally put their gateway token in Authorization without BYOK key
+                raw_tmap = os.environ.get("AEGIS_TENANT_TOKENS", "")
+                if btok and f":{btok}" in raw_tmap:
+                    eff_auth = ""
+
+        # Enforce PostLifeSpan lifecycle & rate-limit for external tenants on /v1/chat/completions
+        lease_tid = ""
+        lease_sid = f"{tenant_id}:{x_gw_session or 'chat'}"
+        if tenant_id not in ("local", "owner"):
+            lease_tid = f"chat_{_secrets.token_hex(6)}"
+            ok_lease, lease_st, lease_meta = lifespan_mgr.acquire_lease(lease_sid, lease_tid, 120.0)
+            if not ok_lease:
+                raise GatewayPolicyError(lease_st, lease_meta["code"], lease_meta["error"], extra=lease_meta)
+
         if bool(payload.get("stream", False)):
-            stream_iter = proxy_service.stream_chat_completion(
-                body=payload,
-                provider_hint=x_gw_provider,
-                incoming_auth=eff_auth,
-            )
+            def _release(ok: bool) -> None:
+                if lease_tid:
+                    lifespan_mgr.release_lease(lease_tid, lease_sid, succeeded=ok)
+            try:
+                stream_iter = proxy_service.stream_chat_completion(
+                    body=payload,
+                    provider_hint=x_gw_provider,
+                    incoming_auth=eff_auth,
+                    tenant_id=tenant_id,
+                    byok_only=byok_only,
+                    on_done=_release,
+                )
+            except Exception:
+                _release(False)
+                raise
             return StreamingResponse(
                 stream_iter,
                 media_type="text/event-stream; charset=utf-8",
@@ -255,12 +291,21 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
                     "Connection": "keep-alive",
                 },
             )
-        status_code, data = proxy_service.forward_chat_completion(
-            body=payload,
-            provider_hint=x_gw_provider,
-            incoming_auth=eff_auth,
-        )
-        return JSONResponse(status_code=status_code, content=data)
+        try:
+            status_code, data = proxy_service.forward_chat_completion(
+                body=payload,
+                provider_hint=x_gw_provider,
+                incoming_auth=eff_auth,
+                tenant_id=tenant_id,
+                byok_only=byok_only,
+            )
+            if lease_tid:
+                lifespan_mgr.release_lease(lease_tid, lease_sid, succeeded=(status_code == 200))
+            return JSONResponse(status_code=status_code, content=data)
+        except Exception:
+            if lease_tid:
+                lifespan_mgr.release_lease(lease_tid, lease_sid, succeeded=False)
+            raise
 
     return app
 
