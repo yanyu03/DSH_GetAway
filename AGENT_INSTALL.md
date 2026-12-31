@@ -1,6 +1,21 @@
 # Agent 自装配说明（`AGENT_INSTALL.md`）
 
-本文件面向任意具备文件与终端工具的 Coding Agent（包括未修改的 Windows / macOS / Linux 原版 DSH 非聊天模式）。当用户对你许愿“帮我装好 DSH_GetAway 的 8778 网关”时，请严格按以下 **4 条安全铁律 + 4 步流程**执行。
+本文件面向任意具备文件与终端工具的 Coding Agent（DSH / Claude Code / Cursor / Codex / Antigravity / OpenCode，跨 Windows / macOS / Linux）。当用户对你说“帮我装好 DSH_GetAway 网关”时，**直接执行下面对应平台的单行非交互命令**（全自动克隆、隔离建 `.venv-easy`、跑完单测、自动识别并幂等接入 DSH 随启随停插件，最后输出机器可读 JSON 回执）：
+
+### 极速一键命令行（推荐 AI 直接执行）
+- **macOS / Linux（海外直连）**：
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-click.sh | sh
+  ```
+- **macOS / Linux（国内清华镜像加速）**：
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-click.sh | sh -s -- --cn
+  ```
+- **Windows PowerShell**：
+  ```powershell
+  irm https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-click.ps1 | iex
+  ```
+  > 国内镜像可在前加 `$env:AEGIS_USE_CN="1"; `。命令执行完后会打印一行 JSON（含 `install_dir`、`dsh_claimed`、`dashboard_url: http://127.0.0.1:8778/ui`），直接据此向用户回报即可。
 
 ## 安全铁律（严禁违背）
 1. **先备份再改动**：修改任何用户原有配置文件（如 `~/.dsh/profiles/desktop/cordis.patch.yml`）前，必须先生成带时间戳的 `.bak` 备份。
