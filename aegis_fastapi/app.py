@@ -157,7 +157,15 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
                 provider_hint=x_gw_provider,
                 incoming_auth=eff_auth,
             )
-            return StreamingResponse(stream_iter, media_type="text/event-stream")
+            return StreamingResponse(
+                stream_iter,
+                media_type="text/event-stream; charset=utf-8",
+                headers={
+                    "Cache-Control": "no-cache, no-transform",
+                    "X-Accel-Buffering": "no",
+                    "Connection": "keep-alive",
+                },
+            )
         status_code, data = proxy_service.forward_chat_completion(
             body=payload,
             provider_hint=x_gw_provider,

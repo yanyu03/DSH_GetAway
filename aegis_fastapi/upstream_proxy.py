@@ -33,6 +33,17 @@ class UpstreamProxyService:
             if _httpx is not None
             else None
         )
+        self._async_client: Any = None
+
+    def _get_async_client(self):
+        if _httpx is None:
+            return None
+        if self._async_client is None or getattr(self._async_client, "is_closed", False):
+            self._async_client = _httpx.AsyncClient(
+                timeout=_httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
+                limits=_httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0),
+            )
+        return self._async_client
 
     def resolve_provider(self, provider_hint: str | None = None, model_name: str = "") -> tuple[str, dict[str, Any], str]:
         name = (provider_hint or "").strip()
@@ -198,7 +209,7 @@ class UpstreamProxyService:
         provider_hint: str | None = None,
         incoming_auth: str = "",
     ):
-        """Yield raw SSE bytes from upstream when client requests stream=true (DSH desktop compatible)."""
+        """Yield SSE frames line-by-line on the async event loop (zero-buffering, low decode jitter)."""
         prov_name, pcfg, target_model = self.resolve_provider(provider_hint, str(body.get("model") or ""))
         api_key, key_src = self._resolve_api_key(pcfg, incoming_auth)
         if not api_key:
@@ -220,25 +231,43 @@ class UpstreamProxyService:
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
             "Accept": "text/event-stream",
+            "Accept-Encoding": "identity",
         }
         payload_bytes = json.dumps(fwd_body, ensure_ascii=False).encode("utf-8")
 
-        def _gen():
+        async def _agen():
             t0 = time.perf_counter()
-            if self._http_client is not None:
-                with self._http_client.stream("POST", endpoint, content=payload_bytes, headers=hdrs) as resp:
-                    for chunk in resp.iter_raw():
-                        if chunk:
-                            yield chunk
+            pt = ct = ot = 0
+            aclient = self._get_async_client()
+            if aclient is not None:
+                async with aclient.stream("POST", endpoint, content=payload_bytes, headers=hdrs) as resp:
+                    async for line in resp.aiter_lines():
+                        # Flush every SSE line immediately without waiting for 16KB socket chunks
+                        yield (line + "\n").encode("utf-8")
+                        if line.startswith("data: ") and '"usage"' in line:
+                            try:
+                                obj = json.loads(line[6:])
+                                u = obj.get("usage") or {}
+                                if u:
+                                    pt = int(u.get("prompt_tokens") or pt)
+                                    ct = int(
+                                        u.get("prompt_cache_hit_tokens")
+                                        or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+                                        or ct
+                                    )
+                                    ot = int(u.get("completion_tokens") or ot)
+                            except Exception:
+                                pass
             else:
                 req = urllib.request.Request(endpoint, data=payload_bytes, headers=hdrs, method="POST")
                 with urllib.request.urlopen(req, timeout=120) as resp:
                     while True:
-                        chunk = resp.read(4096)
-                        if not chunk:
+                        raw_line = resp.readline()
+                        if not raw_line:
                             break
-                        yield chunk
+                        yield raw_line
             wall_ms = round((time.perf_counter() - t0) * 1000, 1)
+            hit_pct = round(100.0 * ct / pt, 1) if pt > 0 else 0.0
             with self._lock:
                 self._records.append({
                     "ts": round(time.time(), 2),
@@ -248,17 +277,17 @@ class UpstreamProxyService:
                     "key_source": key_src,
                     "wall_ms": wall_ms,
                     "stream": True,
-                    "prompt_tokens": 0,
-                    "cached_tokens": 0,
-                    "cache_hit_pct": 0.0,
-                    "completion_tokens": 0,
+                    "prompt_tokens": pt,
+                    "cached_tokens": ct,
+                    "cache_hit_pct": hit_pct,
+                    "completion_tokens": ot,
                     "think_chars": 0,
-                    "rollover_advised": False,
+                    "rollover_advised": pt >= self.settings.window_rollover_tokens,
                 })
                 if len(self._records) > 200:
                     self._records = self._records[-200:]
 
-        return _gen()
+        return _agen()
 
     def telemetry_summary(self) -> dict[str, Any]:
         with self._lock:
