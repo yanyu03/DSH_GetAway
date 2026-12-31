@@ -245,11 +245,15 @@ def test_bounded_ram_ttl_cache_zero_disk_wear():
     assert c2.get("sess") is None
     assert c2.evictions_expired >= 1
 
-    # Verify /health exposes GC & resource hygiene metrics
+    # Verify /health exposes GC & resource hygiene metrics & /ui dashboard renders
     with _make_client() as client:
         h = client.get("/health").json()
         assert "gc" in h and h["gc"]["thresholds"] == [1200, 15, 15]
         assert "rss_mb" in h["gc"] and "runs" in h["gc"]
+        ui = client.get("/ui")
+        assert ui.status_code == 200 and "Aegis DSH Gateway" in ui.text
+        root = client.get("/")
+        assert root.status_code == 200 and "Aegis DSH Gateway" in root.text
 
 
 

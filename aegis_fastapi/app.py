@@ -14,10 +14,11 @@ except Exception:
     _resource = None
 
 from fastapi import Body, FastAPI, Header, Query
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from aegis_fastapi.command_sender import LocalCommandSenderService
 from aegis_fastapi.config import GatewaySettings
+from aegis_fastapi.dashboard import DASHBOARD_HTML
 from aegis_fastapi.decorators import GatewayPolicyError
 from aegis_fastapi.middlewares import (
     ApiTokenAuthMiddleware,
@@ -121,6 +122,11 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     @app.exception_handler(GatewayPolicyError)
     async def handle_policy_error(_, exc: GatewayPolicyError) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/ui", response_class=HTMLResponse)
+    def get_dashboard() -> HTMLResponse:
+        return HTMLResponse(content=DASHBOARD_HTML)
 
     @app.get("/health")
     def health() -> dict[str, Any]:

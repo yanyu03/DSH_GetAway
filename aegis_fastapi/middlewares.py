@@ -258,7 +258,7 @@ class ApiTokenAuthMiddleware:
         self._token = (token if token is not None else os.environ.get("AEGIS_API_TOKEN", "")).strip()
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http" or not self._token or scope.get("path") == "/health":
+        if scope.get("type") != "http" or not self._token or scope.get("path") in ("/health", "/ui", "/"):
             await self.app(scope, receive, send)
             return
         auth = _get_header(scope, b"authorization")
