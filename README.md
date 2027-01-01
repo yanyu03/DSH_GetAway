@@ -16,7 +16,8 @@ irm https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-
 ```
 
 ### `v1.2.0-rc4` 统一基线能力
-- **零手工 MCP 自动认领（`easy-to-play/claim_mcp.py` · `config claim-mcp`）**：自动探测已安装的 Cursor / Claude Code / Claude Desktop，写入绝对 `sys.executable` 与 `PYTHONPATH`，局部幂等合并 `mcpServers["aegis-dsh-gateway"]`、首次自动备份 `.aegis.bak`、损坏 JSON 跳过不覆盖，支持 `--dry-run` / `--undo` / `--json`。
+- **零手工 MCP 自动认领（`easy-to-play/claim_mcp.py` · `config claim-mcp`）**：自动探测已安装的 **DSH / WorkBuddy / Cursor / Claude Code / Claude Desktop / Windsurf**，写入绝对 `sys.executable` 与 `PYTHONPATH`，局部幂等合并 `mcpServers["aegis-dsh-gateway"]`、首次自动备份 `.aegis.bak`、损坏 JSON 跳过不覆盖，支持 `--dry-run` / `--undo` / `--json`。
+- **多客户端配置无损继承**：自动按序从环境变量、`.env`、`~/.dsh/`、`~/.workbuddy/`（含 `models.json` / `settings.json`）、`~/.codex/`、`~/.config/opencode/`、`~/.cursor/`、`~/.claude/` 继承 `DEEPSEEK_API_KEY`，并在 `config doctor --json` 中汇报本机已探测客户端（`detected_clients`）。
 - **HTTP/2 默认满血 + 思考模式防截断护栏**：`requirements-easy.txt` 内置纯 Python `h2>=4.1.0,<5`；`local`/`sandbox` 档默认 `min_thinking_max_tokens=8192`（`cloud` 档默认 `0` 不干涉外部租户），触发抬升时显式返回 `X-Aegis-Max-Tokens-Adjusted` 头并在账本记录 `truncated_count`。
 - **跨平台一键体检（`config doctor`）+ 最小 MCP stdio Bridge（`aegis_fastapi/mcp_bridge.py`）**：`python3 -m aegis_fastapi.config doctor --json` 一键排查宿主/Python/权限/端口/HTTP2/上游；零新增依赖的 MCP Bridge 向外部客户端暴露 `aegis_feel`、`aegis_rule_request`、`aegis_cmd_run`（>8 参数硬拒不静默截断）。
 - **可选异步持久化账本（`ledger.py` · `off`/`jsonl`/`sqlite`）**：`local`/`sandbox` 档默认 `jsonl` 按天滚动落盘并在优雅停机时 `flush()`，`cloud` 档默认 `off` 严守低配 VPS 零磁盘磨损；新增 `GET /gw/ledger/summary`、`GET /gw/ledger/events` 与 `/ui` 7 日缓存命中/拦截摘要卡片（绝不记录 Prompt 正文、stdout 明文或 API Key）。
@@ -57,7 +58,7 @@ PYTHONPATH=. .venv-easy/bin/python -m aegis_fastapi.config set profile=sandbox o
 # 查看归一化后的脱敏配置（含自动继承的 API Key 来源）
 PYTHONPATH=. .venv-easy/bin/python -m aegis_fastapi.config show
 ```
-> 说明：默认自动继承本机环境变量或 `~/.dsh/.env` 中的 `DEEPSEEK_API_KEY`，默认关闭第三方 CF 转发；`.env` 与 `aegis.config.json` 均已加入 `.gitignore`，严禁入库。
+> 说明：默认自动按序继承本机环境变量、`.env`、`~/.dsh/`、`~/.workbuddy/`、`~/.codex/`、`~/.config/opencode/`、`~/.cursor/`、`~/.claude/` 中的 `DEEPSEEK_API_KEY`，默认关闭第三方 CF 转发；`.env` 与 `aegis.config.json` 均已加入 `.gitignore`，严禁入库。
 
 ### Step 3：启动网关并验证 `/ui` 看板
 ```bash
@@ -82,7 +83,7 @@ python3 easy-to-play/claim_dsh.py
 2. `POST /gw/rules/request` → 按意图按需申领微型规则卡与实时 `RuntimeFeel` 环境头（无需往 System Prompt 塞大段规则书）；
 3. `POST /gw/cmd/prepare` → `POST /gw/cmd/send` → 两阶段 HMAC 票据执行命令，依据标准 HTTP 状态码（`400/401/403/404/413/422/429`）自适配。
 
-**Cursor / Claude Code / Claude Desktop 一行零手工自动接入 MCP（自动备份、支持 `--dry-run` / `--undo`）**：
+**DSH / WorkBuddy / Cursor / Claude Code / Claude Desktop / Windsurf 一行零手工自动接入 MCP（自动备份、支持 `--dry-run` / `--undo`）**：
 ```bash
 PYTHONPATH=. .venv-easy/bin/python -m aegis_fastapi.config claim-mcp --dry-run
 PYTHONPATH=. .venv-easy/bin/python -m aegis_fastapi.config claim-mcp
