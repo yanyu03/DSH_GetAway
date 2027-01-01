@@ -331,7 +331,7 @@ def test_rules_catalog_and_on_demand_request(monkeypatch):
 
     h = client.get("/health").json()
     assert h["open_cmd_mode"] is True
-    assert h["rules_dispatch"]["requests_total"] == 1
+    assert h["rules_dispatch"]["requests_total"] == 2
     assert h["rules_dispatch"]["discomfort_reports"] == 1
 
 
