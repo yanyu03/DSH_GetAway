@@ -87,6 +87,7 @@ class AegisLedger:
         ttft_ms: float = 0.0,
         total_ms: float = 0.0,
         status_code: int = 200,
+        truncated: bool = False,
     ) -> None:
         self._enqueue(
             {
@@ -101,6 +102,7 @@ class AegisLedger:
                 "ttft_ms": round(float(ttft_ms or 0.0), 1),
                 "total_ms": round(float(total_ms or 0.0), 1),
                 "status_code": int(status_code or 200),
+                "truncated": bool(truncated),
             }
         )
 
@@ -267,7 +269,7 @@ class AegisLedger:
                 "mode": "off",
                 "days": days_clamped,
                 "note": "Memory-only mode active (ledger_mode=off); enable jsonl or sqlite in config for persistence.",
-                "llm": {"requests": 0, "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0, "cache_hit_pct": 0.0},
+                "llm": {"requests": 0, "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0, "cache_hit_pct": 0.0, "truncated_count": 0},
                 "cmd": {"total": 0, "blocks_403": 0, "top_blocked_heads": [], "top_offending_slots": []},
                 "rules": {"dispatched": 0, "approx_tokens": 0},
                 "by_tenant": {},
@@ -276,7 +278,7 @@ class AegisLedger:
         cutoff = time.time() - (days_clamped * 86400.0)
         events = self._load_events_since(cutoff)
 
-        llm_reqs = pt = ct = ot = 0
+        llm_reqs = pt = ct = ot = truncated_count = 0
         cmd_total = blocks_403 = 0
         blocked_heads: Counter[str] = Counter()
         offending_slots: Counter[str] = Counter()
@@ -295,6 +297,8 @@ class AegisLedger:
                 pt += p
                 ct += c
                 ot += o
+                if ev.get("truncated"):
+                    truncated_count += 1
                 tb["llm_requests"] += 1
                 tb["prompt_tokens"] += p
                 tb["cached_tokens"] += c
@@ -323,6 +327,7 @@ class AegisLedger:
                 "cached_tokens": ct,
                 "completion_tokens": ot,
                 "cache_hit_pct": round(100.0 * ct / pt, 1) if pt > 0 else 0.0,
+                "truncated_count": truncated_count,
             },
             "cmd": {
                 "total": cmd_total,

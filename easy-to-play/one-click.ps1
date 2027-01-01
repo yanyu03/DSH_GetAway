@@ -54,5 +54,6 @@ $Summary = @{
     dsh_claimed = $DshClaimed
     dashboard_url = "http://127.0.0.1:$Port/ui"
     health_url = "http://127.0.0.1:$Port/health"
+    claim_mcp_cmd = "$InstallDir\.venv-easy\Scripts\python.exe $InstallDir\easy-to-play\claim_mcp.py"
 } | ConvertTo-Json -Compress
 Write-Output $Summary

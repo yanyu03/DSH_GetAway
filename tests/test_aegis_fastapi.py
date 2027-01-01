@@ -517,6 +517,114 @@ def test_mcp_bridge_end_to_end_self_heal_and_execute(monkeypatch):
     assert ok_payload["http_status"] == 200 and ok_payload["ok"] is True
 
 
+def test_claim_mcp_merge_backup_undo_and_corrupt_json_safety(tmp_path):
+    import json
+    from pathlib import Path
+    from aegis_fastapi.claim_mcp import claim_mcp_clients
+
+    # Prepare fake home with existing Cursor config (other server preserved) and corrupt Claude Code JSON
+    fake_home = tmp_path / "home"
+    cursor_dir = fake_home / ".cursor"
+    cursor_dir.mkdir(parents=True)
+    cursor_cfg = cursor_dir / "mcp.json"
+    cursor_cfg.write_text(
+        json.dumps({"mcpServers": {"other-tool": {"command": "/usr/bin/other", "args": []}}, "theme": "dark"}),
+        encoding="utf-8",
+    )
+    corrupt_claude = fake_home / ".claude.json"
+    corrupt_claude.write_text("{broken json!!!", encoding="utf-8")
+
+    # 1. Dry-run does not modify disk & masks secret token
+    dry = claim_mcp_clients(
+        target="auto",
+        dry_run=True,
+        api_token="agk_super_secret_token_9876",
+        home=fake_home,
+        platform_name="darwin",
+    )
+    assert "9876" in dry["token_preview"] and "super_secret" not in json.dumps(dry)
+    assert not (cursor_dir / "mcp.json.aegis.bak").exists()
+
+    # 2. Real claim: merges cursor, creates .aegis.bak, skips corrupt claude-code without overwriting, skips uninstalled claude-desktop
+    res = claim_mcp_clients(
+        target="auto",
+        api_token="agk_super_secret_token_9876",
+        home=fake_home,
+        platform_name="darwin",
+    )
+    assert res["ok"] is False  # corrupt claude-code reported as error without crashing cursor claim
+    by_t = {r["target"]: r for r in res["results"]}
+    assert by_t["cursor"]["status"] == "claimed"
+    assert by_t["claude-code"]["status"] == "error_corrupt_json"
+    assert by_t["claude-desktop"]["status"] == "skipped_not_installed"
+    assert (cursor_dir / "mcp.json.aegis.bak").is_file()
+    assert corrupt_claude.read_text(encoding="utf-8") == "{broken json!!!"  # untouched!
+
+    merged = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    assert "other-tool" in merged["mcpServers"] and merged["theme"] == "dark"
+    aegis_entry = merged["mcpServers"]["aegis-dsh-gateway"]
+    assert Path(aegis_entry["command"]).is_absolute()
+    assert aegis_entry["args"] == ["-m", "aegis_fastapi.mcp_bridge"]
+    assert "PYTHONPATH" in aegis_entry["env"]
+
+    # 3. Undo removes ONLY aegis-dsh-gateway, preserving other-tool & theme
+    undone = claim_mcp_clients(target="cursor", undo=True, home=fake_home, platform_name="darwin")
+    assert undone["ok"] is True
+    assert undone["results"][0]["status"] == "removed"
+    after_undo = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    assert "aegis-dsh-gateway" not in after_undo["mcpServers"]
+    assert "other-tool" in after_undo["mcpServers"] and after_undo["theme"] == "dark"
+
+
+def test_thinking_max_tokens_guardrail_and_ledger_truncated(monkeypatch, tmp_path):
+    from aegis_fastapi.ledger import AegisLedger
+    from aegis_fastapi.upstream_proxy import UpstreamProxyService
+
+    # 1. Local profile: thinking enabled + max_tokens=4096 -> lifted to 8192 with explicit header
+    monkeypatch.setenv("AEGIS_PROFILE", "local")
+    monkeypatch.delenv("AEGIS_MIN_THINKING_MAX_TOKENS", raising=False)
+    local_cfg = GatewaySettings.from_config("/nonexistent/ci.json")
+    assert local_cfg.min_thinking_max_tokens == 8192
+    proxy_local = UpstreamProxyService(local_cfg)
+    fwd = {"model": "deepseek-flash", "thinking": {"type": "enabled"}, "max_tokens": 4096}
+    hdrs: dict[str, str] = {}
+    adj = proxy_local._apply_thinking_max_tokens_guard(fwd, hdrs)
+    assert adj == "4096->8192"
+    assert fwd["max_tokens"] == 8192
+    assert hdrs["X-Aegis-Max-Tokens-Adjusted"] == "4096->8192"
+
+    # 2. Cloud profile: default 0 -> NEVER alters tenant max_tokens
+    monkeypatch.setenv("AEGIS_PROFILE", "cloud")
+    cloud_cfg = GatewaySettings.from_config("/nonexistent/ci.json")
+    assert cloud_cfg.min_thinking_max_tokens == 0
+    proxy_cloud = UpstreamProxyService(cloud_cfg)
+    fwd_c = {"model": "deepseek-flash", "thinking": {"type": "enabled"}, "max_tokens": 1024}
+    hdrs_c: dict[str, str] = {}
+    assert proxy_cloud._apply_thinking_max_tokens_guard(fwd_c, hdrs_c) == ""
+    assert fwd_c["max_tokens"] == 1024
+    assert "X-Aegis-Max-Tokens-Adjusted" not in hdrs_c
+
+    # 3. Ledger tracks truncated=True -> summary().llm.truncated_count
+    led = AegisLedger(mode="jsonl", ledger_dir=str(tmp_path / "trunc_ledger"))
+    led.record_llm(tenant="local", provider="ds_official", model="deepseek-flash", prompt_tokens=500, completion_tokens=4096, cached_tokens=400, truncated=True)
+    led.record_llm(tenant="local", provider="ds_official", model="deepseek-flash", prompt_tokens=500, completion_tokens=120, cached_tokens=450, truncated=False)
+    assert led.flush() == 2
+    s = led.summary(days=7)
+    assert s["llm"]["requests"] == 2
+    assert s["llm"]["truncated_count"] == 1
+
+
+def test_doctor_reports_h2_installed_without_warning(monkeypatch):
+    from aegis_fastapi.config import run_doctor
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-h2-doctor-99999999")
+    rep = run_doctor(config_path="/nonexistent/ci.json")
+    assert rep["ok"] is True
+    assert rep["network"]["h2_installed"] is True
+    assert not any("h2" in w for w in rep["warnings"])
+
+
+
 
 
 

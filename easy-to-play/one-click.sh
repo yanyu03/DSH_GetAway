@@ -60,9 +60,9 @@ else
   echo "[3/4] DSH desktop profile not found (or --no-dsh); skipped DSH auto-claim."
 fi
 
-echo "[4/4] Done."
-printf '{"ok":true,"install_dir":"%s","port":%s,"dsh_claimed":%s,"dashboard_url":"http://127.0.0.1:%s/ui","health_url":"http://127.0.0.1:%s/health"}\n' \
-  "$INSTALL_DIR" "$PORT" "$DSH_CLAIMED" "$PORT" "$PORT"
+echo "[4/4] Done. Tip: run '$INSTALL_DIR/.venv-easy/bin/python $INSTALL_DIR/easy-to-play/claim_mcp.py --dry-run' to auto-wire Cursor/Claude MCP."
+printf '{"ok":true,"install_dir":"%s","port":%s,"dsh_claimed":%s,"dashboard_url":"http://127.0.0.1:%s/ui","health_url":"http://127.0.0.1:%s/health","claim_mcp_cmd":"%s/.venv-easy/bin/python %s/easy-to-play/claim_mcp.py"}\n' \
+  "$INSTALL_DIR" "$PORT" "$DSH_CLAIMED" "$PORT" "$PORT" "$INSTALL_DIR" "$INSTALL_DIR"
 
 if [ "$CHECK_ONLY" -eq 0 ]; then
   exec env PYTHONPATH="$INSTALL_DIR" AEGIS_HOST=127.0.0.1 AEGIS_PORT="$PORT" AEGIS_SSE_PACE_MS=14 \

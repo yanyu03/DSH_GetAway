@@ -340,6 +340,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
             def _release(ok: bool) -> None:
                 if lease_tid:
                     lifespan_mgr.release_lease(lease_tid, lease_sid, succeeded=ok)
+            extra_resp_headers: dict[str, str] = {}
             try:
                 stream_iter = proxy_service.stream_chat_completion(
                     body=payload,
@@ -348,30 +349,35 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
                     tenant_id=tenant_id,
                     byok_only=byok_only,
                     on_done=_release,
+                    out_headers=extra_resp_headers,
                 )
             except Exception:
                 _release(False)
                 raise
+            sse_headers = {
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+                **extra_resp_headers,
+            }
             return StreamingResponse(
                 stream_iter,
                 media_type="text/event-stream; charset=utf-8",
-                headers={
-                    "Cache-Control": "no-cache, no-transform",
-                    "X-Accel-Buffering": "no",
-                    "Connection": "keep-alive",
-                },
+                headers=sse_headers,
             )
         try:
+            extra_resp_headers = {}
             status_code, data = proxy_service.forward_chat_completion(
                 body=payload,
                 provider_hint=x_gw_provider,
                 incoming_auth=eff_auth,
                 tenant_id=tenant_id,
                 byok_only=byok_only,
+                out_headers=extra_resp_headers,
             )
             if lease_tid:
                 lifespan_mgr.release_lease(lease_tid, lease_sid, succeeded=(status_code == 200))
-            return JSONResponse(status_code=status_code, content=data)
+            return JSONResponse(status_code=status_code, content=data, headers=extra_resp_headers)
         except Exception:
             if lease_tid:
                 lifespan_mgr.release_lease(lease_tid, lease_sid, succeeded=False)

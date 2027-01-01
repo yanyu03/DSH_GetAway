@@ -205,6 +205,26 @@ class UpstreamProxyService:
         base_url = str(pcfg.get("base_url") or "https://api.deepseek.com/v1").rstrip("/")
         return base_url + "/chat/completions", False
 
+    def _apply_thinking_max_tokens_guard(
+        self, fwd_body: dict[str, Any], out_headers: dict[str, str] | None
+    ) -> str:
+        """Transparently lift low max_tokens in thinking mode to prevent reasoning truncation."""
+        floor = int(getattr(self.settings, "min_thinking_max_tokens", 0) or 0)
+        if floor <= 0:
+            return ""
+        thinking = fwd_body.get("thinking")
+        is_thinking = isinstance(thinking, dict) and str(thinking.get("type") or "").lower() == "enabled"
+        if not is_thinking:
+            return ""
+        raw_mt = fwd_body.get("max_tokens")
+        if isinstance(raw_mt, int) and not isinstance(raw_mt, bool) and 0 < raw_mt < floor:
+            fwd_body["max_tokens"] = floor
+            adj = f"{raw_mt}->{floor}"
+            if out_headers is not None:
+                out_headers["X-Aegis-Max-Tokens-Adjusted"] = adj
+            return adj
+        return ""
+
     def forward_chat_completion(
         self,
         body: dict[str, Any],
@@ -213,6 +233,7 @@ class UpstreamProxyService:
         *,
         tenant_id: str = "local",
         byok_only: bool = False,
+        out_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         prov_name, pcfg, target_model = self.resolve_provider(provider_hint, str(body.get("model") or ""))
         api_key, key_src = self._resolve_api_key(pcfg, incoming_auth, byok_only=byok_only)
@@ -233,6 +254,7 @@ class UpstreamProxyService:
             fwd_body["thinking"] = dict(pcfg["default_thinking"])
         if "reasoning_effort" not in fwd_body and pcfg.get("default_reasoning_effort"):
             fwd_body["reasoning_effort"] = str(pcfg["default_reasoning_effort"])
+        self._apply_thinking_max_tokens_guard(fwd_body, out_headers)
 
         cache_eligible = (
             fwd_body.get("temperature") == 0
@@ -323,8 +345,10 @@ class UpstreamProxyService:
         ct = int(usage.get("prompt_cache_hit_tokens") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
         ot = int(usage.get("completion_tokens") or 0)
         hit_pct = round(100.0 * ct / pt, 1) if pt > 0 else 0.0
-        msg = ((data.get("choices") or [{}])[0]).get("message") or {}
+        choice0 = (data.get("choices") or [{}])[0]
+        msg = choice0.get("message") or {}
         think_chars = len(msg.get("reasoning_content") or "")
+        is_truncated = str(choice0.get("finish_reason") or "").lower() == "length"
 
         elapsed_s = round(wall_ms / 1000.0, 2)
         tps = round(ot / elapsed_s, 1) if elapsed_s > 0 and ot > 0 else 0.0
@@ -362,6 +386,7 @@ class UpstreamProxyService:
                 ttft_ms=wall_ms,
                 total_ms=wall_ms,
                 status_code=status_code,
+                truncated=is_truncated,
             )
         return status_code, data
 
@@ -374,6 +399,7 @@ class UpstreamProxyService:
         tenant_id: str = "local",
         byok_only: bool = False,
         on_done=None,
+        out_headers: dict[str, str] | None = None,
     ):
         """Yield SSE frames on the async event loop (zero-buffering, tenant-isolated BYOK)."""
         prov_name, pcfg, target_model = self.resolve_provider(provider_hint, str(body.get("model") or ""))
@@ -396,6 +422,7 @@ class UpstreamProxyService:
             fwd_body["thinking"] = dict(pcfg["default_thinking"])
         if "reasoning_effort" not in fwd_body and pcfg.get("default_reasoning_effort"):
             fwd_body["reasoning_effort"] = str(pcfg["default_reasoning_effort"])
+        self._apply_thinking_max_tokens_guard(fwd_body, out_headers)
 
         hdrs = {
             "Content-Type": "application/json",
@@ -405,30 +432,33 @@ class UpstreamProxyService:
         }
         payload_bytes = json.dumps(fwd_body, ensure_ascii=False).encode("utf-8")
 
-        def _extract_usage_from_line(raw_line: bytes) -> tuple[int, int, int]:
+        def _extract_meta_from_line(raw_line: bytes) -> tuple[int, int, int, bool]:
             s = raw_line.strip()
-            if not s.startswith(b"data:") or b'"usage"' not in s:
-                return 0, 0, 0
+            if not s.startswith(b"data:") or (b'"usage"' not in s and b'"finish_reason"' not in s):
+                return 0, 0, 0, False
             body_bytes = s[5:].strip()
             if not body_bytes or body_bytes == b"[DONE]":
-                return 0, 0, 0
+                return 0, 0, 0, False
             try:
                 obj = json.loads(body_bytes.decode("utf-8", errors="ignore"))
+                trunc = False
+                choices = obj.get("choices") or []
+                if choices and str(choices[0].get("finish_reason") or "").lower() == "length":
+                    trunc = True
                 u = obj.get("usage") or {}
-                if not u:
-                    return 0, 0, 0
-                p = int(u.get("prompt_tokens") or 0)
-                c = int(u.get("prompt_cache_hit_tokens") or (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
-                o = int(u.get("completion_tokens") or 0)
-                return p, c, o
+                p = int(u.get("prompt_tokens") or 0) if u else 0
+                c = int(u.get("prompt_cache_hit_tokens") or (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0) if u else 0
+                o = int(u.get("completion_tokens") or 0) if u else 0
+                return p, c, o, trunc
             except Exception:
-                return 0, 0, 0
+                return 0, 0, 0, False
 
         async def _agen():
             t0 = time.perf_counter()
             ttft_ms = 0.0
             req_id = f"req_{int(time.time() * 1000)}_{id(fwd_body) & 0xffff:x}"
             pt = ct = ot = 0
+            is_truncated = False
             pace_s = max(0.0, self._sse_pace_ms / 1000.0)
             last_emit = 0.0
             succeeded = False
@@ -459,13 +489,15 @@ class UpstreamProxyService:
                                     if ttft_ms == 0.0:
                                         ttft_ms = round((time.perf_counter() - t0) * 1000, 1)
                                     yield chunk
-                                    if b'"usage"' in chunk or tail_buf:
+                                    if b'"usage"' in chunk or b'"finish_reason"' in chunk or tail_buf:
                                         tail_buf = (tail_buf + chunk)[-4096:]
                             if tail_buf:
                                 for raw_ln in tail_buf.splitlines():
-                                    p, c, o = _extract_usage_from_line(raw_ln)
+                                    p, c, o, tr = _extract_meta_from_line(raw_ln)
                                     if p or c or o:
                                         pt, ct, ot = p or pt, c or ct, o or ot
+                                    if tr:
+                                        is_truncated = True
                         else:
                             async for line in resp.aiter_lines():
                                 if line.startswith("data:") and "[DONE]" not in line:
@@ -477,9 +509,11 @@ class UpstreamProxyService:
                                     last_emit = time.perf_counter()
                                 raw_b = (line + "\n").encode("utf-8")
                                 yield raw_b
-                                p, c, o = _extract_usage_from_line(raw_b)
+                                p, c, o, tr = _extract_meta_from_line(raw_b)
                                 if p or c or o:
                                     pt, ct, ot = p or pt, c or ct, o or ot
+                                if tr:
+                                    is_truncated = True
                 else:
                     req = urllib.request.Request(endpoint, data=payload_bytes, headers=hdrs, method="POST")
                     with urllib.request.urlopen(req, timeout=120) as resp:
@@ -488,9 +522,11 @@ class UpstreamProxyService:
                             if not raw_line:
                                 break
                             yield raw_line
-                            p, c, o = _extract_usage_from_line(raw_line)
+                            p, c, o, tr = _extract_meta_from_line(raw_line)
                             if p or c or o:
                                 pt, ct, ot = p or pt, c or ct, o or ot
+                            if tr:
+                                is_truncated = True
                 succeeded = True
             finally:
                 if on_done is not None:
@@ -536,6 +572,7 @@ class UpstreamProxyService:
                         ttft_ms=ttft_ms,
                         total_ms=wall_ms,
                         status_code=200 if succeeded else 502,
+                        truncated=is_truncated,
                     )
 
         return _agen()

@@ -30,6 +30,7 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "max_slot_length": 28,
         "ledger_mode": "jsonl",
         "ledger_flush_seconds": 15.0,
+        "min_thinking_max_tokens": 8192,
     },
     "sandbox": {
         "open_cmd_mode": True,
@@ -42,6 +43,7 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "max_slot_length": 64,
         "ledger_mode": "jsonl",
         "ledger_flush_seconds": 15.0,
+        "min_thinking_max_tokens": 8192,
     },
     "cloud": {
         "open_cmd_mode": False,
@@ -54,6 +56,7 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "max_slot_length": 28,
         "ledger_mode": "off",
         "ledger_flush_seconds": 30.0,
+        "min_thinking_max_tokens": 0,
     },
 }
 
@@ -249,6 +252,7 @@ class GatewaySettings:
     ledger_mode: str = field(default_factory=lambda: os.environ.get("AEGIS_LEDGER_MODE", "jsonl").strip().lower())
     ledger_dir: str = field(default_factory=lambda: os.environ.get("AEGIS_LEDGER_DIR", "~/.aegis/ledger").strip())
     ledger_flush_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_LEDGER_FLUSH_SECONDS", "15")))
+    min_thinking_max_tokens: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MIN_THINKING_MAX_TOKENS", "8192")))
     rules_dir: str = field(default_factory=lambda: os.environ.get("AEGIS_RULES_DIR", "").strip())
     ticket_ttl_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_TICKET_TTL", "30.0")))
     initial_concurrency: int = field(default_factory=lambda: int(os.environ.get("AEGIS_INIT_CONCURRENCY", "2")))
@@ -260,7 +264,7 @@ class GatewaySettings:
     max_slot_length: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MAX_SLOT_LENGTH", "28")))
     allowed_roots: tuple[str, ...] = field(default_factory=_default_allowed_roots)
     providers: dict[str, dict[str, Any]] = field(default_factory=default_providers)
-    version: str = "1.2.0-rc3"
+    version: str = "1.2.0-rc4"
 
     def to_public_spec(self) -> dict[str, Any]:
         """Sanitized normalized config contract exposed to external Agents (/gw/config)."""
@@ -296,6 +300,9 @@ class GatewaySettings:
                 "dir": self.ledger_dir,
                 "flush_seconds": self.ledger_flush_seconds,
             },
+            "thinking_guard": {
+                "min_thinking_max_tokens": self.min_thinking_max_tokens,
+            },
             "rules_dir_configured": bool(self.rules_dir),
             "agent_entry_endpoints": {
                 "config": "GET /gw/config",
@@ -312,6 +319,7 @@ class GatewaySettings:
             },
             "cli_commands": {
                 "doctor": "python3 -m aegis_fastapi.config doctor --json",
+                "claim_mcp": "python3 -m aegis_fastapi.config claim-mcp --dry-run",
                 "show": "python3 -m aegis_fastapi.config show",
                 "init": "python3 -m aegis_fastapi.config init --profile local",
                 "set": "python3 -m aegis_fastapi.config set profile=sandbox open_cmd_mode=true",
@@ -362,6 +370,7 @@ class GatewaySettings:
             ledger_mode=str(_resolve_val("AEGIS_LEDGER_MODE", raw, "ledger_mode", preset["ledger_mode"])).strip().lower(),
             ledger_dir=str(_resolve_val("AEGIS_LEDGER_DIR", raw, "ledger_dir", "~/.aegis/ledger")).strip(),
             ledger_flush_seconds=float(_resolve_val("AEGIS_LEDGER_FLUSH_SECONDS", raw, "ledger_flush_seconds", preset["ledger_flush_seconds"])),
+            min_thinking_max_tokens=int(_resolve_val("AEGIS_MIN_THINKING_MAX_TOKENS", raw, "min_thinking_max_tokens", preset["min_thinking_max_tokens"])),
             rules_dir=str(_resolve_val("AEGIS_RULES_DIR", raw, "rules_dir", "")).strip(),
             ticket_ttl_seconds=float(_resolve_val("AEGIS_TICKET_TTL", raw, "ticket_ttl_seconds", 30.0)),
             initial_concurrency=int(_resolve_val("AEGIS_INIT_CONCURRENCY", raw, "initial_concurrency", preset["initial_concurrency"])),
@@ -392,6 +401,7 @@ _MUTABLE_TYPES: dict[str, type] = {
     "ledger_mode": str,
     "ledger_dir": str,
     "ledger_flush_seconds": float,
+    "min_thinking_max_tokens": int,
     "rules_dir": str,
     "ticket_ttl_seconds": float,
     "initial_concurrency": int,
@@ -512,6 +522,7 @@ def run_doctor(config_path: str | None = None, probe_upstream: bool = False) -> 
             "bind": f"{cfg.host}:{cfg.port}",
             "port_listening": port_listening,
             "httpx_installed": has_httpx,
+            "h2_installed": has_h2,
             "http2_h2_installed": has_h2,
             "upstream_probe": upstream_probe,
         },
@@ -542,7 +553,28 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_set.add_argument("pairs", nargs="+", help="key=value pairs (e.g. profile=sandbox open_cmd_mode=true)")
     p_set.add_argument("--path", default="aegis.config.json")
 
+    p_mcp = sub.add_parser("claim-mcp", help="Auto-detect and configure MCP Bridge for Cursor / Claude Code / Claude Desktop")
+    p_mcp.add_argument("--target", default="auto", choices=["auto", "cursor", "claude-code", "claude-desktop", "all"])
+    p_mcp.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
+    p_mcp.add_argument("--undo", action="store_true", help="Remove only the aegis-dsh-gateway MCP entry")
+    p_mcp.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON")
+    p_mcp.add_argument("--base-url", default="", help="Override AEGIS_BASE_URL (default http://127.0.0.1:8778)")
+
     args = parser.parse_args(argv)
+    if args.cmd == "claim-mcp":
+        from aegis_fastapi.claim_mcp import run_claim_mcp_cli
+
+        cli_args = ["--target", args.target]
+        if args.dry_run:
+            cli_args.append("--dry-run")
+        if args.undo:
+            cli_args.append("--undo")
+        if args.as_json:
+            cli_args.append("--json")
+        if args.base_url:
+            cli_args.extend(["--base-url", args.base_url])
+        return run_claim_mcp_cli(cli_args)
+
     if args.cmd == "doctor":
         rep = run_doctor(config_path=args.path, probe_upstream=bool(args.probe_upstream))
         if args.as_json:
