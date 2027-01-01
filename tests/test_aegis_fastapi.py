@@ -624,6 +624,38 @@ def test_doctor_reports_h2_installed_without_warning(monkeypatch):
     assert not any("h2" in w for w in rep["warnings"])
 
 
+def test_inherit_dsh_and_workbuddy_configs_and_claim_mcp(monkeypatch, tmp_path):
+    import json
+    from aegis_fastapi.claim_mcp import claim_mcp_clients
+    from aegis_fastapi.config import discover_local_clients, inherit_deepseek_api_key
+
+    fake_home = tmp_path / "home"
+    (fake_home / ".dsh").mkdir(parents=True)
+    (fake_home / ".workbuddy").mkdir(parents=True)
+    (fake_home / ".workbuddy" / "models.json").write_text(
+        json.dumps([{"provider": "deepseek", "baseURL": "https://api.deepseek.com/v1", "apiKey": "sk-wb-inherited-key-20270101"}]),
+        encoding="utf-8",
+    )
+
+    for k in ("DEEPSEEK_API_KEY", "DS_OFFICIAL_KEY", "DS_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.chdir(tmp_path)  # no local .env
+
+    clients = discover_local_clients(home=fake_home)
+    assert "dsh" in clients and "workbuddy" in clients
+
+    key, src = inherit_deepseek_api_key(home=fake_home)
+    assert key == "sk-wb-inherited-key-20270101"
+    assert "workbuddy" in src
+
+    res = claim_mcp_clients(target="auto", dry_run=True, home=fake_home, platform_name="darwin")
+    by_t = {r["target"]: r["status"] for r in res["results"]}
+    assert by_t["dsh"] == "dry_run_would_claim"
+    assert by_t["workbuddy"] == "dry_run_would_claim"
+    assert by_t["cursor"] == "skipped_not_installed"
+
+
+
 
 
 

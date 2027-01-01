@@ -150,21 +150,83 @@ def _read_key_from_env_file(path: str, key_names: tuple[str, ...]) -> tuple[str,
     return "", ""
 
 
-def inherit_deepseek_api_key() -> tuple[str, str]:
-    """Auto-inherit DeepSeek official API key from env or existing local DSH env files."""
+def _read_key_from_json_models(path: str) -> tuple[str, str]:
+    """Safely inspect WorkBuddy/agent JSON model configs for a non-placeholder DeepSeek key."""
+    if not os.path.isfile(path):
+        return "", ""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8", errors="ignore"))
+        items = data if isinstance(data, list) else (data.get("models") if isinstance(data, dict) else None)
+        if not isinstance(items, list):
+            return "", ""
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            blob = json.dumps(item, ensure_ascii=False).lower()
+            if "deepseek" not in blob:
+                continue
+            for k in ("apiKey", "api_key", "key"):
+                v = str(item.get(k) or "").strip()
+                if v and not _is_placeholder_key(v):
+                    return v, f"json:{os.path.basename(os.path.dirname(path))}/{os.path.basename(path)}"
+    except Exception:
+        pass
+    return "", ""
+
+
+def discover_local_clients(home: Path | None = None) -> list[str]:
+    """Detect installed local AI clients whose configs/MCP can be inherited."""
+    h = (home or Path.home()).expanduser().resolve()
+    probes = {
+        "dsh": [h / ".dsh"],
+        "workbuddy": [h / ".workbuddy"],
+        "codex": [h / ".codex"],
+        "cursor": [h / ".cursor"],
+        "claude-code": [h / ".claude", h / ".claude.json"],
+        "claude-desktop": [
+            h / "Library" / "Application Support" / "Claude",
+            h / ".config" / "Claude",
+        ],
+        "opencode": [h / ".config" / "opencode", h / ".opencode"],
+        "windsurf": [h / ".codeium" / "windsurf"],
+    }
+    found: list[str] = []
+    for name, cands in probes.items():
+        if any(p.exists() for p in cands):
+            found.append(name)
+    return found
+
+
+def inherit_deepseek_api_key(home: Path | None = None) -> tuple[str, str]:
+    """Auto-inherit DeepSeek official API key from env or local DSH / WorkBuddy / Agent configs."""
     key_names = ("DEEPSEEK_API_KEY", "DS_OFFICIAL_KEY", "DS_API_KEY")
     for k in key_names:
         val = os.environ.get(k, "").strip()
-        if val:
+        if val and not _is_placeholder_key(val):
             return val, f"env:{k}"
 
-    candidate_files = [
-        os.path.join(os.getcwd(), ".env"),
-        os.path.expanduser("~/.dsh/.env"),
-        os.path.expanduser("~/.dsh/gateway/cloud-gw.env"),
+    h = (home or Path.home()).expanduser().resolve()
+    candidate_env_files = [
+        Path.cwd() / ".env",
+        h / ".dsh" / ".env",
+        h / ".dsh" / "gateway" / "cloud-gw.env",
+        h / ".workbuddy" / ".env",
+        h / ".codex" / ".env",
+        h / ".config" / "opencode" / ".env",
+        h / ".cursor" / ".env",
+        h / ".claude" / ".env",
     ]
-    for fpath in candidate_files:
-        val, src = _read_key_from_env_file(fpath, key_names)
+    for fpath in candidate_env_files:
+        val, src = _read_key_from_env_file(str(fpath), key_names)
+        if val:
+            return val, src
+
+    candidate_json_files = [
+        h / ".workbuddy" / "models.json",
+        h / ".workbuddy" / "settings.json",
+    ]
+    for jpath in candidate_json_files:
+        val, src = _read_key_from_json_models(str(jpath))
         if val:
             return val, src
     return "", "none"
@@ -516,6 +578,7 @@ def run_doctor(config_path: str | None = None, probe_upstream: bool = False) -> 
             "ledger_dir": str(resolve_user_path(cfg.ledger_dir)),
             "key_source": key_src,
             "key_preview": mask_secret(key_val),
+            "detected_clients": discover_local_clients(),
             "permissions": perm_checks,
         },
         "network": {
@@ -553,8 +616,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_set.add_argument("pairs", nargs="+", help="key=value pairs (e.g. profile=sandbox open_cmd_mode=true)")
     p_set.add_argument("--path", default="aegis.config.json")
 
-    p_mcp = sub.add_parser("claim-mcp", help="Auto-detect and configure MCP Bridge for Cursor / Claude Code / Claude Desktop")
-    p_mcp.add_argument("--target", default="auto", choices=["auto", "cursor", "claude-code", "claude-desktop", "all"])
+    p_mcp = sub.add_parser("claim-mcp", help="Auto-detect and configure MCP Bridge for DSH / WorkBuddy / Cursor / Claude / Windsurf")
+    p_mcp.add_argument("--target", default="auto", choices=["auto", "all", "dsh", "workbuddy", "cursor", "claude-code", "claude-desktop", "windsurf"])
     p_mcp.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
     p_mcp.add_argument("--undo", action="store_true", help="Remove only the aegis-dsh-gateway MCP entry")
     p_mcp.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON")

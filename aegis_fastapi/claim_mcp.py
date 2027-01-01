@@ -38,9 +38,12 @@ def detect_client_paths(home: Path | None = None, platform_name: str | None = No
         claude_desktop = h / ".config" / "Claude" / "claude_desktop_config.json"
 
     return {
+        "dsh": h / ".dsh" / "mcp.json",
+        "workbuddy": h / ".workbuddy" / "mcp.json",
         "cursor": h / ".cursor" / "mcp.json",
         "claude-code": h / ".claude.json",
         "claude-desktop": claude_desktop,
+        "windsurf": h / ".codeium" / "windsurf" / "mcp_config.json",
     }
 
 
@@ -208,7 +211,7 @@ def run_claim_mcp_cli(argv: list[str] | None = None) -> int:
         prog="claim_mcp.py",
         description="Zero-manual cross-platform MCP auto-claim for Cursor / Claude Code / Claude Desktop",
     )
-    parser.add_argument("--target", default="auto", choices=["auto", "cursor", "claude-code", "claude-desktop", "all"])
+    parser.add_argument("--target", default="auto", choices=["auto", "all", "dsh", "workbuddy", "cursor", "claude-code", "claude-desktop", "windsurf"])
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying files")
     parser.add_argument("--undo", action="store_true", help="Remove only the aegis-dsh-gateway MCP entry")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Output machine-readable JSON")
