@@ -76,6 +76,18 @@ RULE_PACKS: dict[str, dict[str, Any]] = {
             "tip": "When an expression hits 400 DISALLOWED_CHARS, use simpler native flags or split into two frames.",
         },
     },
+    "flow.anty_v2": {
+        "id": "flow.anty_v2",
+        "title": "Anty v2.2 Opt-In Anti-Thunder-Think Engineering Flow",
+        "approx_tokens": 160,
+        "keywords": ("anty", "flow", "coding", "thunder", "think", "engineering", "工程", "心流", "防雷霆"),
+        "card": {
+            "one_file_per_turn": "Deliver multi-module work strictly one file per turn (data -> API -> UI/CLI -> tests). Never rehearse full multi-file source in thinking; emit code once thinking approaches ~800 chars.",
+            "compact_code": "Keep code and tests concise and tightly scoped to requirements; zero boilerplate or narration.",
+            "direct_fix": "Patch target files directly on syntax/test errors; never create throwaway check_*/fix_* helper scripts.",
+            "one_shot_verify": "Run atomic verification with full target paths (e.g. `python3 -m pytest -q <path>`, `node --check <path>`, no `-c` or pipes); self-heal in 1 step from HTTP 4xx fault pointers.",
+        },
+    },
 }
 
 

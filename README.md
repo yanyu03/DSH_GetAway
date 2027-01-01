@@ -95,6 +95,7 @@ PYTHONPATH=. .venv-easy/bin/python -m aegis_fastapi.config claim-mcp
 3. 边缘 WAF 放行 `GET/HEAD`（`/`、`/ui`、`/ui/assets/*`、`/health`）及带鉴权头的 `/gw/*`、`/v1/*`，拦截其余扫描流量。
 
 - **实证论文（系列 III · 含 `v1.2.0-rc2` 全量实测）**：[docs/DSH_GetAway_系列III_跨平台协议治理与算力经济学实证论文.md](docs/DSH_GetAway_系列III_跨平台协议治理与算力经济学实证论文.md)
+- **可选实证工程规则（Anty v2.2 · 690B 防雷霆思考心流）**：[rules/anty_v2.md](rules/anty_v2.md)（完全可选、绝不强行劫持；也可通过 `POST /gw/rules/request` 按需申领 `packs: ["flow.anty_v2"]`）
 - **Agent 自装配规范**：[AGENT_INSTALL.md](AGENT_INSTALL.md)
 - **产品架构规范**：[docs/PRODUCT_ARCHITECTURE_V1_1.md](docs/PRODUCT_ARCHITECTURE_V1_1.md)
 

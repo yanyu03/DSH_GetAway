@@ -324,6 +324,11 @@ def test_rules_catalog_and_on_demand_request(monkeypatch):
     assert rdata["dispatched_count"] == 2
     assert rdata["live_headers"]["os_system"]
 
+    # Opt-in Anty v2.2 rule card is also available on demand
+    req_anty = client.post("/gw/rules/request", json={"session_id": "s-anty", "packs": ["flow.anty_v2"]})
+    assert req_anty.status_code == 200
+    assert req_anty.json()["cards"][0]["id"] == "flow.anty_v2"
+
     h = client.get("/health").json()
     assert h["open_cmd_mode"] is True
     assert h["rules_dispatch"]["requests_total"] == 1
