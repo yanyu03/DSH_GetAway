@@ -236,13 +236,13 @@ def test_bounded_ram_ttl_cache_zero_disk_wear():
     assert snap["entries"] == 2 and snap["hits"] == 2
     assert snap["hard_evict_seconds"] == 5400.0
 
-    # Verify 2-stage 1h + 30m reactivation grace eviction
-    c2 = BoundedTTLCache(ttl_seconds=0.05, grace_seconds=0.12, max_entries=4, max_bytes=1024)
+    # Verify 2-stage 1h + 30m reactivation grace eviction (generous margins for shared CI VMs)
+    c2 = BoundedTTLCache(ttl_seconds=0.15, grace_seconds=0.60, max_entries=4, max_bytes=1024)
     c2.set("sess", {"v": 1}, 64)
-    time.sleep(0.07)  # Past soft TTL, inside grace window -> reactivates!
+    time.sleep(0.22)  # Past soft TTL (0.15s), well inside grace window (0.75s) -> reactivates!
     assert c2.get("sess") == {"v": 1}
     assert c2.reactivations == 1
-    time.sleep(0.20)  # Past soft TTL + grace -> hard evicted, forces reload!
+    time.sleep(0.85)  # Past soft TTL + grace (0.75s) -> hard evicted, forces reload!
     assert c2.get("sess") is None
     assert c2.evictions_expired >= 1
 
