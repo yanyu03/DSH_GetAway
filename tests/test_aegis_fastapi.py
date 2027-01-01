@@ -1,6 +1,7 @@
 """Grayscale & production acceptance tests for Aegis Portable FastAPI Gateway."""
 from __future__ import annotations
 
+import os
 import time
 from fastapi.testclient import TestClient
 
@@ -342,16 +343,16 @@ def test_open_nondestructive_cmd_mode_and_http_pinpoint(monkeypatch):
             f[f"slot_{i}"] = args[i - 1] if i - 1 < len(args) else "NULL"
         return f
 
-    # 1. Non-whitelisted safe tool (e.g. date / echo) works in open mode
-    r_ok = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("date", "+%Y")})
+    # 1. Non-whitelisted safe tool ('whoami' exists on macOS/Linux/Windows) works in open mode
+    r_ok = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("whoami")})
     assert r_ok.status_code == 200
     tk = r_ok.json()["ticket"]
     r_exec = client.post("/gw/cmd/send", headers={"X-GW-Ticket": tk}, json={})
     assert r_exec.status_code == 200
     assert r_exec.json()["ok"] is True
 
-    # 2. High-risk command (rm) is hard-blocked with 403 + penalty
-    r_rm = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("rm", "-rf", "/tmp/x")})
+    # 2. High-risk command (rm) with relative arg is hard-blocked with 403 HIGH_RISK_CMD_BLOCKED + penalty
+    r_rm = client.post("/gw/cmd/prepare", json={"session_id": "open-1", "fields": make_frame("rm", "-rf", "dummy_target")})
     assert r_rm.status_code == 403
     assert r_rm.json()["code"] == "HIGH_RISK_CMD_BLOCKED"
     assert r_rm.json()["penalty_applied"] is True
@@ -494,13 +495,23 @@ def test_mcp_bridge_end_to_end_self_heal_and_execute(monkeypatch):
     rule_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "aegis_rule_request", "arguments": {"intent": "http"}}})
     assert rule_resp["result"]["isError"] is False
 
-    # 3. aegis_cmd_run: trigger 403 block -> verify pointer returned -> self-heal with safe argv -> 200 OK!
-    bad_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "aegis_cmd_run", "arguments": {"argv": ["rm", "-rf", "/tmp/x"]}}})
+    # 3. aegis_cmd_run: >8 tokens MUST reject cleanly (never silently truncate!)
+    over_resp = bridge.handle_message({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {"name": "aegis_cmd_run", "arguments": {"argv": ["git", "log", "-n", "1", "--oneline", "--stat", "--no-color", "--decorate", "HEAD"]}},
+    })
+    assert over_resp["result"]["isError"] is True
+    over_payload = json.loads(over_resp["result"]["content"][0]["text"])
+    assert over_payload["http_status"] == 400 and over_payload["code"] == "ARGV_EXCEEDS_MAX_SLOTS"
+
+    # 4. aegis_cmd_run: trigger 403 block -> verify pointer returned -> self-heal with safe argv -> 200 OK!
+    bad_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "aegis_cmd_run", "arguments": {"argv": ["rm", "-rf", "dummy_target"]}}})
     assert bad_resp["result"]["isError"] is True
     bad_payload = json.loads(bad_resp["result"]["content"][0]["text"])
     assert bad_payload["http_status"] == 403 and bad_payload["penalty_applied"] is True
 
-    ok_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "aegis_cmd_run", "arguments": {"argv": ["python3", "--version"]}}})
+    py_bin = "python" if os.name == "nt" else "python3"
+    ok_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "aegis_cmd_run", "arguments": {"argv": [py_bin, "--version"]}}})
     assert ok_resp["result"]["isError"] is False
     ok_payload = json.loads(ok_resp["result"]["content"][0]["text"])
     assert ok_payload["http_status"] == 200 and ok_payload["ok"] is True

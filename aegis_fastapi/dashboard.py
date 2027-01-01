@@ -1,4 +1,7 @@
-"""Zero-dependency built-in single-page Status Dashboard for Aegis FastAPI Gateway (/ui)."""
+"""Minimal emergency fallback HTML dashboard (used only when frontend/index.html is missing).
+
+Primary UI is the offline Bootstrap 5 + Native ESM frontend under `aegis_fastapi/frontend/`.
+"""
 from __future__ import annotations
 
 DASHBOARD_HTML = """<!DOCTYPE html>
@@ -213,9 +216,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       $("hostSub").textContent = `[${prof} · ${cmdMode}] ${rf.system || "?"} ${rf.release || ""} (${rf.machine || ""}) · 默认供应商: ${h.default_provider || "-"} · CF_Trans: ${h.cf_relay_enabled ? "ON" : "OFF"}`;
 
       const rd = h.rules_dispatch || {};
+      const ld = h.ledger || {};
       $("kpiRules").textContent = `${rd.requests_total ?? 0} 次`;
       const lastDisc = (rd.recent_discomforts && rd.recent_discomforts.length) ? rd.recent_discomforts[rd.recent_discomforts.length - 1].discomfort : "无";
-      $("kpiRulesMeta").textContent = `规则包: ${rd.packs_dispatched ?? 0} · 不适: ${rd.discomfort_reports ?? 0} · 最近: ${String(lastDisc).slice(0, 26)}`;
+      $("kpiRulesMeta").textContent = `规则包: ${rd.packs_dispatched ?? 0} · 不适: ${rd.discomfort_reports ?? 0} · 账本: ${ld.mode || "off"} · 最近: ${String(lastDisc).slice(0, 20)}`;
 
       const gc = h.gc || {};
       const hr = h.host_resources || {};

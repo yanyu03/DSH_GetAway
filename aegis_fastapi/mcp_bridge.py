@@ -164,6 +164,15 @@ class AegisMcpBridge:
                         "code": "MISSING_ARGV_OR_FIELDS",
                         "error": "Provide non-empty `argv` list (e.g. ['git', 'status']) or explicit `fields`.",
                     }
+                if len(argv) > 8:
+                    return True, {
+                        "http_status": 400,
+                        "ok": False,
+                        "code": "ARGV_EXCEEDS_MAX_SLOTS",
+                        "got_len": len(argv),
+                        "max_slots": 8,
+                        "error": f"argv has {len(argv)} tokens which exceeds the 8-slot atomic frame limit; split into smaller steps (never silently truncated).",
+                    }
                 st_f, feel = self._get_feel(force=False)
                 if st_f != 200:
                     return True, {"http_status": st_f, "stage": "feel", **feel}
