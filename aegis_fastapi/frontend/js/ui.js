@@ -76,6 +76,70 @@ export function renderRequestsTable(rows) {
   }
 }
 
+export function renderLedgerCard(data) {
+  const badge = byId("ledgerModeBadge");
+  const offNote = byId("ledgerOffNote");
+  const activeBody = byId("ledgerActiveBody");
+  const tbody = byId("ledgerTenantTbody");
+  if (!badge || !offNote || !activeBody || !tbody || !data) return;
+
+  const mode = String(data.mode || "off").toUpperCase();
+  badge.textContent = mode;
+  badge.className = mode === "OFF" ? "badge text-bg-secondary aegis-mono" : "badge text-bg-success aegis-mono";
+
+  if (mode === "OFF") {
+    offNote.classList.remove("d-none");
+    activeBody.classList.add("d-none");
+    return;
+  }
+  offNote.classList.add("d-none");
+  activeBody.classList.remove("d-none");
+
+  const llm = data.llm || {};
+  const cmd = data.cmd || {};
+  const rules = data.rules || {};
+  const topHeads = (cmd.top_blocked_heads || []).map((x) => `${x.head}(${x.count})`).join(", ") || "无";
+  renderChips("ledgerChips", [
+    `7日缓存命中 ${llm.cache_hit_pct ?? 0}%`,
+    `LLM 请求 ${fmtNum(llm.requests)}`,
+    `403 拦截 ${fmtNum(cmd.blocks_403)}`,
+    `Top 违规命令: ${topHeads}`,
+    `规则下放 ${fmtNum(rules.dispatched)} 次`,
+  ]);
+
+  tbody.textContent = "";
+  const tenants = Object.entries(data.by_tenant || {});
+  if (tenants.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "text-center aegis-muted py-2";
+    td.textContent = "暂无 7 日账本记录";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+  for (const [tid, tb] of tenants) {
+    const tr = document.createElement("tr");
+    const hitPct = tb.prompt_tokens > 0 ? ((100 * (tb.cached_tokens || 0)) / tb.prompt_tokens).toFixed(1) : "0.0";
+    const cells = [
+      { text: tid, cls: "aegis-mono small fw-semibold text-nowrap" },
+      { text: fmtNum(tb.llm_requests), cls: "text-end aegis-mono text-nowrap" },
+      { text: fmtNum(tb.prompt_tokens), cls: "text-end aegis-mono text-nowrap" },
+      { text: `${fmtNum(tb.cached_tokens)} (${hitPct}%)`, cls: "text-end aegis-mono text-success text-nowrap" },
+      { text: fmtNum(tb.completion_tokens), cls: "text-end aegis-mono text-nowrap" },
+      { text: fmtNum(tb.blocks_403), cls: tb.blocks_403 > 0 ? "text-end aegis-mono text-warning fw-semibold text-nowrap" : "text-end aegis-mono text-nowrap" },
+    ];
+    for (const c of cells) {
+      const td = document.createElement("td");
+      td.className = c.cls;
+      td.textContent = c.text;
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+}
+
 export function renderProvidersTable(providers) {
   const tbody = byId("provTbody");
   if (!tbody) return;

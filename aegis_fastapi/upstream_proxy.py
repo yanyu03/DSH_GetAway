@@ -120,8 +120,9 @@ class BoundedTTLCache:
 class UpstreamProxyService:
     """Routes /v1/chat/completions to official DeepSeek by default (CF relay OFF unless explicitly configured)."""
 
-    def __init__(self, settings: GatewaySettings):
+    def __init__(self, settings: GatewaySettings, ledger: Any = None):
         self.settings = settings
+        self.ledger = ledger
         self._lock = threading.Lock()
         self._records: list[dict[str, Any]] = []
         self._inflight: dict[str, dict[str, Any]] = {}
@@ -350,6 +351,18 @@ class UpstreamProxyService:
             self._records.append(rec)
             if len(self._records) > 200:
                 self._records = self._records[-200:]
+        if self.ledger is not None:
+            self.ledger.record_llm(
+                tenant=tenant_id,
+                provider=prov_name,
+                model=target_model,
+                prompt_tokens=pt,
+                completion_tokens=ot,
+                cached_tokens=ct,
+                ttft_ms=wall_ms,
+                total_ms=wall_ms,
+                status_code=status_code,
+            )
         return status_code, data
 
     def stream_chat_completion(
@@ -413,6 +426,7 @@ class UpstreamProxyService:
 
         async def _agen():
             t0 = time.perf_counter()
+            ttft_ms = 0.0
             req_id = f"req_{int(time.time() * 1000)}_{id(fwd_body) & 0xffff:x}"
             pt = ct = ot = 0
             pace_s = max(0.0, self._sse_pace_ms / 1000.0)
@@ -442,6 +456,8 @@ class UpstreamProxyService:
                             tail_buf = b""
                             async for chunk in resp.aiter_bytes():
                                 if chunk:
+                                    if ttft_ms == 0.0:
+                                        ttft_ms = round((time.perf_counter() - t0) * 1000, 1)
                                     yield chunk
                                     if b'"usage"' in chunk or tail_buf:
                                         tail_buf = (tail_buf + chunk)[-4096:]
@@ -509,6 +525,18 @@ class UpstreamProxyService:
                     })
                     if len(self._records) > 200:
                         self._records = self._records[-200:]
+                if self.ledger is not None:
+                    self.ledger.record_llm(
+                        tenant=tenant_id,
+                        provider=prov_name,
+                        model=target_model,
+                        prompt_tokens=pt,
+                        completion_tokens=ot,
+                        cached_tokens=ct,
+                        ttft_ms=ttft_ms,
+                        total_ms=wall_ms,
+                        status_code=200 if succeeded else 502,
+                    )
 
         return _agen()
 

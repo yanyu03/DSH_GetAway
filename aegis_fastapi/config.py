@@ -9,7 +9,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
+import stat
+import sys
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 
@@ -23,6 +28,8 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "rate_window_seconds": 10.0,
         "max_requests_per_window": 24,
         "max_slot_length": 28,
+        "ledger_mode": "jsonl",
+        "ledger_flush_seconds": 15.0,
     },
     "sandbox": {
         "open_cmd_mode": True,
@@ -33,6 +40,8 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "rate_window_seconds": 60.0,
         "max_requests_per_window": 30,
         "max_slot_length": 64,
+        "ledger_mode": "jsonl",
+        "ledger_flush_seconds": 15.0,
     },
     "cloud": {
         "open_cmd_mode": False,
@@ -43,8 +52,50 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "rate_window_seconds": 60.0,
         "max_requests_per_window": 10,
         "max_slot_length": 28,
+        "ledger_mode": "off",
+        "ledger_flush_seconds": 30.0,
     },
 }
+
+
+def resolve_user_path(raw: str) -> Path:
+    """Cross-platform path expansion & normalization (macOS / Linux / Windows)."""
+    return Path(raw).expanduser().resolve()
+
+
+def safe_chmod_600(path: str | Path) -> str:
+    """Apply 0600 on POSIX; degrade gracefully on Windows without raising."""
+    if os.name == "nt":
+        return "SKIP_POSIX_CHMOD"
+    try:
+        os.chmod(str(path), 0o600)
+        return "0600"
+    except Exception:
+        return "CHMOD_WARN"
+
+
+def check_file_mode_600(path: str | Path) -> str:
+    """Inspect file permission safely across POSIX & Windows."""
+    if os.name == "nt":
+        return "SKIP_POSIX_CHMOD"
+    try:
+        p = Path(path)
+        if not p.exists():
+            return "NOT_FOUND"
+        mode = stat.S_IMODE(p.stat().st_mode)
+        return "OK_0600" if mode == 0o600 else f"WARN_{oct(mode)}"
+    except Exception:
+        return "CHECK_ERR"
+
+
+def mask_secret(val: str) -> str:
+    """Return strictly redacted secret preview (first 4 + last 4 chars)."""
+    s = (val or "").strip()
+    if not s:
+        return "none"
+    if len(s) <= 10:
+        return "****"
+    return f"{s[:4]}...{s[-4:]}"
 
 
 def _parse_bool(val: Any, default: bool) -> bool:
@@ -195,6 +246,9 @@ class GatewaySettings:
     gc_interval_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_GC_INTERVAL", "300")))
     cache_ttl_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_CACHE_TTL", "3600")))
     cache_grace_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_CACHE_GRACE", "1800")))
+    ledger_mode: str = field(default_factory=lambda: os.environ.get("AEGIS_LEDGER_MODE", "jsonl").strip().lower())
+    ledger_dir: str = field(default_factory=lambda: os.environ.get("AEGIS_LEDGER_DIR", "~/.aegis/ledger").strip())
+    ledger_flush_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_LEDGER_FLUSH_SECONDS", "15")))
     rules_dir: str = field(default_factory=lambda: os.environ.get("AEGIS_RULES_DIR", "").strip())
     ticket_ttl_seconds: float = field(default_factory=lambda: float(os.environ.get("AEGIS_TICKET_TTL", "30.0")))
     initial_concurrency: int = field(default_factory=lambda: int(os.environ.get("AEGIS_INIT_CONCURRENCY", "2")))
@@ -206,7 +260,7 @@ class GatewaySettings:
     max_slot_length: int = field(default_factory=lambda: int(os.environ.get("AEGIS_MAX_SLOT_LENGTH", "28")))
     allowed_roots: tuple[str, ...] = field(default_factory=_default_allowed_roots)
     providers: dict[str, dict[str, Any]] = field(default_factory=default_providers)
-    version: str = "1.2.0-rc2"
+    version: str = "1.2.0-rc3"
 
     def to_public_spec(self) -> dict[str, Any]:
         """Sanitized normalized config contract exposed to external Agents (/gw/config)."""
@@ -237,6 +291,11 @@ class GatewaySettings:
                 "cache_ttl_seconds": self.cache_ttl_seconds,
                 "cache_grace_seconds": self.cache_grace_seconds,
             },
+            "ledger": {
+                "mode": self.ledger_mode,
+                "dir": self.ledger_dir,
+                "flush_seconds": self.ledger_flush_seconds,
+            },
             "rules_dir_configured": bool(self.rules_dir),
             "agent_entry_endpoints": {
                 "config": "GET /gw/config",
@@ -244,12 +303,15 @@ class GatewaySettings:
                 "feel": "GET /gw/feel",
                 "rules_catalog": "GET /gw/rules/catalog",
                 "rules_request": "POST /gw/rules/request",
+                "ledger_summary": "GET /gw/ledger/summary",
+                "ledger_events": "GET /gw/ledger/events",
                 "cmd_prepare": "POST /gw/cmd/prepare",
                 "cmd_send": "POST /gw/cmd/send",
                 "chat": "POST /v1/chat/completions",
                 "ui": "GET /ui",
             },
             "cli_commands": {
+                "doctor": "python3 -m aegis_fastapi.config doctor --json",
                 "show": "python3 -m aegis_fastapi.config show",
                 "init": "python3 -m aegis_fastapi.config init --profile local",
                 "set": "python3 -m aegis_fastapi.config set profile=sandbox open_cmd_mode=true",
@@ -297,6 +359,9 @@ class GatewaySettings:
             gc_interval_seconds=float(_resolve_val("AEGIS_GC_INTERVAL", raw, "gc_interval_seconds", 300.0)),
             cache_ttl_seconds=float(_resolve_val("AEGIS_CACHE_TTL", raw, "cache_ttl_seconds", 3600.0)),
             cache_grace_seconds=float(_resolve_val("AEGIS_CACHE_GRACE", raw, "cache_grace_seconds", 1800.0)),
+            ledger_mode=str(_resolve_val("AEGIS_LEDGER_MODE", raw, "ledger_mode", preset["ledger_mode"])).strip().lower(),
+            ledger_dir=str(_resolve_val("AEGIS_LEDGER_DIR", raw, "ledger_dir", "~/.aegis/ledger")).strip(),
+            ledger_flush_seconds=float(_resolve_val("AEGIS_LEDGER_FLUSH_SECONDS", raw, "ledger_flush_seconds", preset["ledger_flush_seconds"])),
             rules_dir=str(_resolve_val("AEGIS_RULES_DIR", raw, "rules_dir", "")).strip(),
             ticket_ttl_seconds=float(_resolve_val("AEGIS_TICKET_TTL", raw, "ticket_ttl_seconds", 30.0)),
             initial_concurrency=int(_resolve_val("AEGIS_INIT_CONCURRENCY", raw, "initial_concurrency", preset["initial_concurrency"])),
@@ -324,6 +389,9 @@ _MUTABLE_TYPES: dict[str, type] = {
     "gc_interval_seconds": float,
     "cache_ttl_seconds": float,
     "cache_grace_seconds": float,
+    "ledger_mode": str,
+    "ledger_dir": str,
+    "ledger_flush_seconds": float,
     "rules_dir": str,
     "ticket_ttl_seconds": float,
     "initial_concurrency": int,
@@ -348,7 +416,107 @@ def _coerce_cli_value(key: str, raw_val: str) -> Any:
         return float(raw_val)
     if key == "profile" and raw_val.strip().lower() not in PROFILE_PRESETS:
         raise ValueError(f"Invalid profile '{raw_val}'. Choose from: {list(PROFILE_PRESETS.keys())}")
+    if key == "ledger_mode" and raw_val.strip().lower() not in ("off", "jsonl", "sqlite"):
+        raise ValueError(f"Invalid ledger_mode '{raw_val}'. Choose from: off, jsonl, sqlite")
     return raw_val.strip()
+
+
+def run_doctor(config_path: str | None = None, probe_upstream: bool = False) -> dict[str, Any]:
+    """Cross-platform self-check diagnostic for macOS / Linux / Windows."""
+    from aegis_fastapi.runtime_feel import probe_runtime_feel
+
+    cfg_file = config_path or os.environ.get("AEGIS_CONFIG_FILE") or os.path.join(os.getcwd(), "aegis.config.json")
+    cfg = GatewaySettings.from_config(config_path)
+    feel = probe_runtime_feel(force=True)
+    key_val, key_src = inherit_deepseek_api_key()
+
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    py_ok = sys.version_info >= (3, 10)
+
+    # Check port availability
+    port_listening = False
+    try:
+        with socket.create_connection((cfg.host, cfg.port), timeout=0.6):
+            port_listening = True
+    except OSError:
+        port_listening = False
+
+    # Check httpx & h2
+    has_httpx = False
+    has_h2 = False
+    try:
+        import httpx  # noqa: F401
+        has_httpx = True
+    except Exception:
+        pass
+    try:
+        import h2  # noqa: F401
+        has_h2 = True
+    except Exception:
+        pass
+
+    # Sensitive file permission checks (POSIX 0600, Windows SKIP_POSIX_CHMOD)
+    perm_checks: dict[str, str] = {}
+    for cand in (cfg_file, os.path.join(os.getcwd(), ".env"), os.path.expanduser("~/.dsh/.env")):
+        if os.path.isfile(cand):
+            perm_checks[os.path.basename(cand)] = check_file_mode_600(cand)
+
+    upstream_probe: dict[str, Any] = {"checked": False}
+    if probe_upstream:
+        import urllib.request
+        import urllib.error
+        pcfg = cfg.providers.get(cfg.default_provider) or {}
+        base_url = str(pcfg.get("base_url") or "https://api.deepseek.com/v1").rstrip("/")
+        t0 = time.perf_counter()
+        try:
+            req = urllib.request.Request(f"{base_url}/models", method="GET", headers={"User-Agent": "AegisDoctor/1.2"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                upstream_probe = {"checked": True, "reachable": True, "http": r.status, "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+        except urllib.error.HTTPError as e:
+            # 401/403 from upstream still proves TCP/TLS reachability!
+            upstream_probe = {"checked": True, "reachable": True, "http": e.code, "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+        except Exception as e:
+            upstream_probe = {"checked": True, "reachable": False, "error": str(e)[:120], "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+
+    warnings: list[str] = []
+    if not py_ok:
+        warnings.append(f"Python {py_ver} < 3.10")
+    if not key_val and not cfg.byok_only:
+        warnings.append("No upstream API key inherited (set DEEPSEEK_API_KEY or use BYOK).")
+    if not has_h2:
+        warnings.append("Optional 'h2' package not installed; upstream falls back to HTTP/1.1.")
+
+    return {
+        "ok": py_ok and (feel.get("shell", {}).get("kind") != "Unknown"),
+        "schema": "aegis.doctor.v1",
+        "version": cfg.version,
+        "runtime": {
+            "os_name": os.name,
+            "python_version": py_ver,
+            "python_ok": py_ok,
+            "host": feel.get("host"),
+            "shell": feel.get("shell"),
+        },
+        "config": {
+            "config_file": cfg_file if os.path.isfile(cfg_file) else "default_in_memory",
+            "profile": cfg.profile,
+            "open_cmd_mode": cfg.open_cmd_mode,
+            "byok_only": cfg.byok_only,
+            "ledger_mode": cfg.ledger_mode,
+            "ledger_dir": str(resolve_user_path(cfg.ledger_dir)),
+            "key_source": key_src,
+            "key_preview": mask_secret(key_val),
+            "permissions": perm_checks,
+        },
+        "network": {
+            "bind": f"{cfg.host}:{cfg.port}",
+            "port_listening": port_listening,
+            "httpx_installed": has_httpx,
+            "http2_h2_installed": has_h2,
+            "upstream_probe": upstream_probe,
+        },
+        "warnings": warnings,
+    }
 
 
 def _cli_main(argv: list[str] | None = None) -> int:
@@ -360,6 +528,11 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_show = sub.add_parser("show", help="Print normalized effective config (JSON, zero secrets)")
     p_show.add_argument("--path", default=None, help="Optional config JSON path")
 
+    p_doc = sub.add_parser("doctor", help="Cross-platform runtime, config, permission & network self-check")
+    p_doc.add_argument("--path", default=None, help="Optional config JSON path")
+    p_doc.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON")
+    p_doc.add_argument("--probe-upstream", action="store_true", help="Probe default upstream TCP/TLS latency")
+
     p_init = sub.add_parser("init", help="Initialize or inherit aegis.config.json cleanly")
     p_init.add_argument("--profile", default="local", choices=list(PROFILE_PRESETS.keys()))
     p_init.add_argument("--path", default="aegis.config.json")
@@ -370,6 +543,26 @@ def _cli_main(argv: list[str] | None = None) -> int:
     p_set.add_argument("--path", default="aegis.config.json")
 
     args = parser.parse_args(argv)
+    if args.cmd == "doctor":
+        rep = run_doctor(config_path=args.path, probe_upstream=bool(args.probe_upstream))
+        if args.as_json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            st = "OK" if rep["ok"] else "WARN"
+            rt = rep["runtime"]
+            cf = rep["config"]
+            nw = rep["network"]
+            print(f"[Aegis Doctor {rep['version']}] Status: {st}")
+            print(f"  OS / Shell : {rt['host'].get('system')} {rt['host'].get('release')} | shell={rt['shell'].get('kind')} | Python {rt['python_version']}")
+            print(f"  Profile    : {cf['profile']} (open_cmd={cf['open_cmd_mode']}, byok={cf['byok_only']}, ledger={cf['ledger_mode']})")
+            print(f"  Key Source : {cf['key_source']} ({cf['key_preview']}) | Perms: {cf['permissions']}")
+            print(f"  Port / H2  : {nw['bind']} listening={nw['port_listening']} | httpx={nw['httpx_installed']} h2={nw['http2_h2_installed']}")
+            if nw["upstream_probe"].get("checked"):
+                print(f"  Upstream   : {nw['upstream_probe']}")
+            if rep["warnings"]:
+                print(f"  Warnings   : {rep['warnings']}")
+        return 0 if rep["ok"] else 1
+
     if args.cmd == "show":
         cfg = GatewaySettings.from_config(args.path)
         _, key_src = inherit_deepseek_api_key()

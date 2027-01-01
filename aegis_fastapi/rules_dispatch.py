@@ -86,8 +86,9 @@ class RuleDispatchService:
     so rules are never locked to hardcoded constants.
     """
 
-    def __init__(self, rules_dir: str = "") -> None:
+    def __init__(self, rules_dir: str = "", ledger: Any = None) -> None:
         self._rules_dir = rules_dir.strip()
+        self.ledger = ledger
         self._lock = threading.Lock()
         self._stats = {
             "requests_total": 0,
@@ -209,6 +210,11 @@ class RuleDispatchService:
                 "os_version": host.get("release") or "",
                 "terminal": shell.get("kind") or "",
             }
+
+        if self.ledger is not None:
+            tenant = session_id.split(":", 1)[0] if ":" in session_id else "local"
+            for card in cards:
+                self.ledger.record_rule(tenant=tenant, rule_id=card["id"], approx_tokens=card["approx_tokens"])
 
         return {
             "ok": True,

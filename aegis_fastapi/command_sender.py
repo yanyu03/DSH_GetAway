@@ -53,9 +53,10 @@ HIGH_RISK_BLOCKED_HEADS: frozenset[str] = frozenset(
 class LocalCommandSenderService:
     """Two-stage ticketed command executor with zero raw-command bypass."""
 
-    def __init__(self, settings: GatewaySettings, lifespan: PostLifeSpanManager):
+    def __init__(self, settings: GatewaySettings, lifespan: PostLifeSpanManager, ledger: Any = None):
         self.settings = settings
         self.lifespan = lifespan
+        self.ledger = ledger
         self._secret = secrets.token_bytes(32)
         self._lock = threading.Lock()
         self._vault: dict[str, dict[str, Any]] = {}
@@ -145,6 +146,16 @@ class LocalCommandSenderService:
                 err.extra["granted_concurrency"] = new_granted
             else:
                 err.extra.setdefault("penalty_applied", False)
+            if self.ledger is not None:
+                self.ledger.record_cmd(
+                    tenant=session_id.split(":", 1)[0] if ":" in session_id else "local",
+                    phase="prepare",
+                    head=str(fields.get("slot_1") or ""),
+                    status_code=err.status_code,
+                    error_code=err.code,
+                    offending_slot=str(err.extra.get("offending_slot") or ""),
+                    quota_after=err.extra.get("granted_concurrency"),
+                )
             raise
 
         ticket_id = f"tk_{secrets.token_hex(8)}"
@@ -224,6 +235,15 @@ class LocalCommandSenderService:
             )
             with self._lock:
                 self._stats["sends_ok"] += 1
+            if self.ledger is not None:
+                self.ledger.record_cmd(
+                    tenant=entry["session_id"].split(":", 1)[0] if ":" in entry["session_id"] else "local",
+                    phase="send",
+                    head=os.path.basename(entry["argv"][0]) if entry.get("argv") else "",
+                    status_code=200 if proc.returncode == 0 else 422,
+                    error_code="" if proc.returncode == 0 else "CMD_NONZERO_EXIT",
+                    quota_after=release_info.get("granted_concurrency"),
+                )
             return {
                 "ok": proc.returncode == 0,
                 "code": "EXECUTED",

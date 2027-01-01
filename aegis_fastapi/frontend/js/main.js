@@ -2,7 +2,7 @@
  * Main ES Module bootstrap for Aegis Gateway Bootstrap 5 Dashboard.
  */
 import { apiGet, saveToken } from "./api.js";
-import { byId, fmtNum, renderChips, renderProvidersTable, renderRequestsTable, setAuthVisible } from "./ui.js";
+import { byId, fmtNum, renderChips, renderLedgerCard, renderProvidersTable, renderRequestsTable, setAuthVisible } from "./ui.js";
 
 let autoRefresh = true;
 let pollTimer = null;
@@ -91,19 +91,24 @@ async function refresh() {
       renderRequestsTable(tel.recent || []);
     }
 
-    const [cfgRes, provRes] = await Promise.all([
+    const [cfgRes, provRes, ledgerRes] = await Promise.all([
       apiGet("/gw/config", { auth: true }),
       apiGet("/gw/providers", { auth: true }),
+      apiGet("/gw/ledger/summary?days=7", { auth: true }),
     ]);
 
     if (cfgRes.ok && cfgRes.data) {
       const c = cfgRes.data;
-      byId("cfgCliHint").textContent = (c.cli_commands && c.cli_commands.init) || "python3 -m aegis_fastapi.config init --profile local";
+      byId("cfgCliHint").textContent = (c.cli_commands && c.cli_commands.doctor) || "python3 -m aegis_fastapi.config doctor --json";
       renderChips("cfgMeta", [
         `槽位 ${c.cmd_frame?.max_slots ?? 8} × ${c.cmd_frame?.max_slot_length ?? 28} chars`,
-        `外置规则目录: ${c.rules_dir_configured ? "已挂载" : "内置默认"}`,
+        `账本: ${c.ledger?.mode ?? "off"}`,
         `开放端点 ${Object.keys(c.agent_entry_endpoints || {}).length} 个`,
       ]);
+    }
+
+    if (ledgerRes.ok && ledgerRes.data) {
+      renderLedgerCard(ledgerRes.data);
     }
 
     if (provRes.ok && provRes.data) {

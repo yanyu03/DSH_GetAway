@@ -28,6 +28,11 @@ jobs:
       - name: Install EasyToPlay dependencies
         run: python -m pip install --upgrade pip && pip install -r requirements-easy.txt
 
+      - name: Run config doctor --json cross-platform self-check
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m aegis_fastapi.config doctor --json
+
       - name: Run aegis_fastapi unit & policy tests
         env:
           PYTHONPATH: ${{ github.workspace }}

@@ -1,6 +1,6 @@
 # DSH_GetAway (Aegis DSH Gateway)
 
-## EasyToPlay 一键安装版（`v1.2.0-rc2` · 统一 FastAPI 基线 · Win / Linux / macOS / Docker）
+## EasyToPlay 一键安装版（`v1.2.0-rc3` · 统一 FastAPI 基线 · Win / Linux / macOS / Docker / MCP）
 
 > **给各平台 AI Agent（DSH / Claude Code / Cursor / Codex / Antigravity / OpenCode）的一行零交互命令**：克隆、隔离建 `.venv-easy`、跑完自检、自动探测并接入 DSH 随启随停插件，最后吐出机器可读 JSON 回执：
 
@@ -15,7 +15,9 @@ curl -fsSL https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-pl
 irm https://raw.githubusercontent.com/yanyu03/DSH_GetAway/main/easy-to-play/one-click.ps1 | iex
 ```
 
-### `v1.2.0-rc2` 统一基线能力
+### `v1.2.0-rc3` 统一基线能力
+- **跨平台一键体检（`config doctor`）+ 最小 MCP stdio Bridge（`aegis_fastapi/mcp_bridge.py`）**：`python3 -m aegis_fastapi.config doctor --json` 一键排查宿主/Python/权限/端口/上游；零新增依赖的 MCP Bridge 向 Cursor / Claude Code / Codex / OpenCode 暴露 `aegis_feel`、`aegis_rule_request`、`aegis_cmd_run` 三大核心工具。
+- **可选异步持久化账本（`ledger.py` · `off`/`jsonl`/`sqlite`）**：`local`/`sandbox` 档默认 `jsonl` 按天滚动落盘并在优雅停机时 `flush()`，`cloud` 档默认 `off` 严守低配 VPS 零磁盘磨损；新增 `GET /gw/ledger/summary`、`GET /gw/ledger/events` 与 `/ui` 7 日缓存命中/拦截摘要卡片（绝不记录 Prompt 正文、stdout 明文或 API Key）。
 - **统一配置入口与 3 档预设（`aegis_fastapi/config.py`）**：环境变量 > `aegis.config.json` > `AEGIS_PROFILE`（`local` / `sandbox` / `cloud`），零硬编码、零死变量；提供 `python3 -m aegis_fastapi.config init|set|show` 与 `GET /gw/config` 规范口，任何其他 Agent 接管部署无需翻源码。
 - **Bootstrap 5 + 原生 ESM 状态看板（`GET /` · `GET /ui`）**：离线内置 Bootstrap 5.3.3（零外部 CDN、零构建），实时显示 `LIVE · SSE` 在途流式请求、`elapsed_s` / `T/s`、缓存命中率、GC/RSS/FD、`PostLifeSpan` 并发租约、按需规则下放与模型不适信号（`discomfort`）。
 - **按需规则下放 + HTTP 信号控制论（`POST /gw/rules/request`）**：支持按需申领微型规则卡与外置 `AEGIS_RULES_DIR` 热扩展；统一以标准 HTTP 状态码（`200/400/401/403/404/409/413/422/429`）+ 精确故障指针（`offending_slot` / `offending_chars` / `max_len`）反馈，`sandbox` 档开放非高危命令并硬拦 `rm/sudo/kill/bash` 等高危操作。
@@ -74,9 +76,22 @@ docker compose up -d --build
 python3 easy-to-play/claim_dsh.py
 ```
 外部 Agent 接入标准顺序：
-1. `GET /gw/config` → 获取当前 `profile` 与全部 9 个标准端点；
+1. `GET /gw/config` → 获取当前 `profile` 与全部 11 个标准端点（含 `config doctor --json` 体检）；
 2. `POST /gw/rules/request` → 按意图按需申领微型规则卡与实时 `RuntimeFeel` 环境头（无需往 System Prompt 塞大段规则书）；
 3. `POST /gw/cmd/prepare` → `POST /gw/cmd/send` → 两阶段 HMAC 票据执行命令，依据标准 HTTP 状态码（`400/401/403/404/413/422/429`）自适配。
+
+**Cursor / Claude Code 接入 MCP Bridge（10 行配置，零额外依赖）**：
+```json
+{
+  "mcpServers": {
+    "aegis-gateway": {
+      "command": "python3",
+      "args": ["-m", "aegis_fastapi.mcp_bridge"],
+      "env": { "AEGIS_BASE_URL": "http://127.0.0.1:8778" }
+    }
+  }
+}
+```
 
 ### Step 5：公网 VPS 与多租户 BYOK 部署（可选）
 1. 切换至 `cloud` 档位（`AEGIS_PROFILE=cloud`），网关仅监听 `127.0.0.1:8778`（零公网端口暴露），通过 Cloudflare Tunnel 映射域名；

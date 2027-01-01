@@ -127,6 +127,42 @@
       </div>
     </div>
 
+    <!-- Third Row: 7-Day Persistent Ledger & Block Summary -->
+    <div class="card mb-4">
+      <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div class="d-flex align-items-center gap-2">
+          <span class="fw-semibold">7 日账本与拦截摘要</span>
+          <span class="badge text-bg-secondary aegis-mono" id="ledgerModeBadge">--</span>
+        </div>
+        <span class="badge text-bg-dark border border-secondary aegis-mono">GET /gw/ledger/summary?days=7</span>
+      </div>
+      <div class="card-body p-3">
+        <div class="small aegis-muted d-none" id="ledgerOffNote">内存模式运行中（ledger_mode=off），可在配置中开启本地 jsonl / sqlite 账本。</div>
+        <div id="ledgerActiveBody">
+          <div class="d-flex flex-wrap gap-2 mb-3" id="ledgerChips">
+            <span class="aegis-chip">加载中…</span>
+          </div>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>租户</th>
+                  <th class="text-end">LLM 请求</th>
+                  <th class="text-end">输入 Tokens</th>
+                  <th class="text-end">缓存命中</th>
+                  <th class="text-end">输出 Tokens</th>
+                  <th class="text-end">403 拦截</th>
+                </tr>
+              </thead>
+              <tbody id="ledgerTenantTbody">
+                <tr><td colspan="6" class="text-center aegis-muted py-2">暂无 7 日账本记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Recent Requests Table -->
     <div class="card mb-4">
       <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">

@@ -402,6 +402,109 @@ def test_unified_profile_config_and_external_rules_dir(monkeypatch, tmp_path):
     assert cspec["byok_only"] is True
     assert cspec["open_cmd_mode"] is False
     assert cspec["lifespan"]["max_requests_per_window"] == 10
+    assert cspec["ledger"]["mode"] == "off"
+
+
+def test_config_doctor_redacted_and_cross_platform(monkeypatch, tmp_path):
+    from aegis_fastapi.config import run_doctor
+
+    monkeypatch.setenv("AEGIS_PROFILE", "local")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-secret-value-1234567890")
+    monkeypatch.setenv("AEGIS_LEDGER_DIR", str(tmp_path / "ledger"))
+    rep = run_doctor()
+    assert rep["ok"] is True
+    assert rep["schema"] == "aegis.doctor.v1"
+    assert rep["runtime"]["python_ok"] is True
+    assert rep["config"]["key_preview"] == "sk-t...7890"
+    assert "1234567890" not in str(rep)
+
+
+def test_ledger_jsonl_and_sqlite_persistence_and_cloud_zero_disk_wear(monkeypatch, tmp_path):
+    from aegis_fastapi.ledger import AegisLedger
+
+    # 1. Cloud profile defaults to ledger_mode='off' -> ZERO disk files created!
+    cloud_dir = tmp_path / "cloud_ledger"
+    monkeypatch.setenv("AEGIS_PROFILE", "cloud")
+    monkeypatch.setenv("AEGIS_LEDGER_DIR", str(cloud_dir))
+    with TestClient(create_gateway_app()) as c_cloud:
+        s = c_cloud.get("/gw/ledger/summary").json()
+        assert s["mode"] == "off"
+        assert not cloud_dir.exists()
+
+    # 2. JSONL mode survives gateway restart & never stores stdout/prompt/keys
+    jsonl_dir = tmp_path / "jsonl_ledger"
+    monkeypatch.setenv("AEGIS_PROFILE", "local")
+    monkeypatch.setenv("AEGIS_LEDGER_MODE", "jsonl")
+    monkeypatch.setenv("AEGIS_LEDGER_DIR", str(jsonl_dir))
+    with TestClient(create_gateway_app()) as c1:
+        feel = c1.get("/gw/feel").json()
+        bad = _valid_frame(feel)
+        bad["slot_1"] = "rm"
+        assert c1.post("/gw/cmd/prepare", json={"session_id": "s1", "fields": bad}).status_code == 403
+        assert c1.post("/gw/rules/request", json={"session_id": "s1", "intent": "http"}).status_code == 200
+    # Lifespan exit flushed to disk -> new gateway instance reads persisted 403 & rule events!
+    with TestClient(create_gateway_app()) as c2:
+        summ = c2.get("/gw/ledger/summary?days=7").json()
+        assert summ["mode"] == "jsonl"
+        assert summ["cmd"]["blocks_403"] >= 1
+        assert summ["rules"]["dispatched"] >= 1
+        evs = c2.get("/gw/ledger/events?limit=10&kind=cmd").json()
+        assert evs["count"] >= 1 and evs["events"][0]["status_code"] == 403
+
+    # 3. SQLite WAL mode persists & aggregates cleanly
+    sq_dir = tmp_path / "sqlite_ledger"
+    led = AegisLedger(mode="sqlite", ledger_dir=str(sq_dir))
+    led.record_llm(tenant="owner", provider="ds_official", model="deepseek-flash", prompt_tokens=1000, completion_tokens=100, cached_tokens=900, ttft_ms=500, total_ms=1200)
+    assert led.flush() == 1
+    led2 = AegisLedger(mode="sqlite", ledger_dir=str(sq_dir))
+    s2 = led2.summary(days=7)
+    assert s2["mode"] == "sqlite"
+    assert s2["llm"]["requests"] == 1
+    assert s2["llm"]["cache_hit_pct"] == 90.0
+
+
+def test_mcp_bridge_end_to_end_self_heal_and_execute(monkeypatch):
+    import json
+    from aegis_fastapi.mcp_bridge import AegisMcpBridge
+
+    monkeypatch.setenv("AEGIS_PROFILE", "local")
+    monkeypatch.setenv("AEGIS_LEDGER_MODE", "off")
+    client = TestClient(create_gateway_app())
+
+    def test_caller(_base, _tok, method, path, body=None, extra_headers=None):
+        hdrs = dict(extra_headers or {})
+        if method == "GET":
+            r = client.get(path, headers=hdrs)
+        else:
+            r = client.post(path, json=body, headers=hdrs)
+        return r.status_code, r.json()
+
+    bridge = AegisMcpBridge(http_caller=test_caller)
+
+    # 1. initialize & tools/list
+    init_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init_resp["result"]["serverInfo"]["name"] == "aegis-dsh-gateway-mcp"
+    list_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    tool_names = [t["name"] for t in list_resp["result"]["tools"]]
+    assert tool_names == ["aegis_feel", "aegis_rule_request", "aegis_cmd_run"]
+
+    # 2. aegis_feel & aegis_rule_request
+    feel_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aegis_feel", "arguments": {}}})
+    assert feel_resp["result"]["isError"] is False
+    rule_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "aegis_rule_request", "arguments": {"intent": "http"}}})
+    assert rule_resp["result"]["isError"] is False
+
+    # 3. aegis_cmd_run: trigger 403 block -> verify pointer returned -> self-heal with safe argv -> 200 OK!
+    bad_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "aegis_cmd_run", "arguments": {"argv": ["rm", "-rf", "/tmp/x"]}}})
+    assert bad_resp["result"]["isError"] is True
+    bad_payload = json.loads(bad_resp["result"]["content"][0]["text"])
+    assert bad_payload["http_status"] == 403 and bad_payload["penalty_applied"] is True
+
+    ok_resp = bridge.handle_message({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "aegis_cmd_run", "arguments": {"argv": ["python3", "--version"]}}})
+    assert ok_resp["result"]["isError"] is False
+    ok_payload = json.loads(ok_resp["result"]["content"][0]["text"])
+    assert ok_payload["http_status"] == 200 and ok_payload["ok"] is True
+
 
 
 

@@ -21,6 +21,7 @@ from aegis_fastapi.command_sender import LocalCommandSenderService
 from aegis_fastapi.config import GatewaySettings
 from aegis_fastapi.dashboard import DASHBOARD_HTML
 from aegis_fastapi.decorators import GatewayPolicyError
+from aegis_fastapi.ledger import AegisLedger
 from aegis_fastapi.middlewares import (
     ApiTokenAuthMiddleware,
     PostLifeSpanManager,
@@ -60,10 +61,11 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
         rate_window_seconds=cfg.rate_window_seconds,
         max_requests_per_window=cfg.max_requests_per_window,
     )
-    cmd_service = LocalCommandSenderService(cfg, lifespan_mgr)
-    proxy_service = UpstreamProxyService(cfg)
+    ledger = AegisLedger(mode=cfg.ledger_mode, ledger_dir=cfg.ledger_dir)
+    cmd_service = LocalCommandSenderService(cfg, lifespan_mgr, ledger=ledger)
+    proxy_service = UpstreamProxyService(cfg, ledger=ledger)
     watchdog = EasyWatchdog(consecutive_fail_limit=3)
-    rules_service = RuleDispatchService(rules_dir=cfg.rules_dir)
+    rules_service = RuleDispatchService(rules_dir=cfg.rules_dir, ledger=ledger)
     gc_stats: dict[str, Any] = {"runs": 0, "collected_total": 0, "idle_sessions_swept": 0, "cache_entries_swept": 0}
 
     @asynccontextmanager
@@ -100,15 +102,30 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
                 except Exception:
                     pass
 
+        async def _ledger_flush_loop():
+            flush_s = max(2.0, float(cfg.ledger_flush_seconds))
+            while True:
+                await asyncio.sleep(flush_s)
+                try:
+                    ledger.flush()
+                except Exception:
+                    pass
+
         bg_task = asyncio.create_task(_hygiene_loop())
+        ledger_task = asyncio.create_task(_ledger_flush_loop()) if cfg.ledger_mode != "off" else None
         try:
             yield
         finally:
             bg_task.cancel()
-            try:
-                await bg_task
-            except asyncio.CancelledError:
-                pass
+            if ledger_task is not None:
+                ledger_task.cancel()
+            for t in (bg_task, ledger_task):
+                if t is not None:
+                    try:
+                        await t
+                    except asyncio.CancelledError:
+                        pass
+            ledger.flush()
             await proxy_service.aclose()
 
     app = FastAPI(
@@ -169,6 +186,7 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
             "post_lifespan": lifespan_mgr.snapshot(),
             "watchdog": watchdog.snapshot(),
             "rules_dispatch": rules_service.snapshot(),
+            "ledger": ledger.snapshot(),
             "open_cmd_mode": cfg.open_cmd_mode,
             "byok_only": cfg.byok_only,
         }
@@ -176,6 +194,18 @@ def create_gateway_app(settings: GatewaySettings | None = None) -> FastAPI:
     @app.get("/gw/config")
     def get_public_config() -> dict[str, Any]:
         return cfg.to_public_spec()
+
+    @app.get("/gw/ledger/summary")
+    def get_ledger_summary(days: int = Query(default=7, ge=1, le=90)) -> dict[str, Any]:
+        return ledger.summary(days=days)
+
+    @app.get("/gw/ledger/events")
+    def get_ledger_events(
+        limit: int = Query(default=50, ge=1, le=200),
+        kind: str | None = Query(default=None),
+        days: int = Query(default=7, ge=1, le=90),
+    ) -> dict[str, Any]:
+        return ledger.recent_events(limit=limit, kind=kind, days=days)
 
     @app.get("/gw/rules/catalog")
     def get_rules_catalog() -> dict[str, Any]:
